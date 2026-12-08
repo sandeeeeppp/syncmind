@@ -1,6 +1,6 @@
 # SyncMind — Cross-Agent Stateful Working Memory & Contract Kernel
 
-**SyncMind** is an Atlassian Forge (`nodejs22.x`) app built for **Codegeist 2026** (*"Build with context. Ship with confidence."*) that gives external AI coding agents (Cursor, Claude Code, Antigravity), Rovo Agents, and human reviewers a shared, deterministic working memory, cooperative advisory lease lock, and AC-to-Evidence verification kernel across Jira and Confluence — at **$0 LLM cost** and **zero external egress** (*Runs on Atlassian* eligible).
+**SyncMind** is an Atlassian Forge (`nodejs22.x`, `v3.5.0+` / `production [2.0.0]`) app built for **Codegeist 2026** (*"Build with context. Ship with confidence."*) that gives external AI coding agents (Cursor, Claude Code, Antigravity), Rovo Agents, and human reviewers a shared, deterministic working memory, cooperative advisory lease lock, and AC-to-Evidence verification kernel across Jira and Confluence — at **$0 LLM cost** and **zero external egress** (*Runs on Atlassian* eligible).
 
 ## Why SyncMind?
 
@@ -55,4 +55,4 @@ forge eligibility -e production --non-interactive
 forge deploy -e production --non-interactive
 ```
 
-See [JUDGES.md](./JUDGES.md) for the 30-second interactive walkthrough and Atlassian Admin `rovo:mcp` enablement steps.
+See [JUDGES.md](./JUDGES.md) for the 30-second interactive walkthrough, Forge Distribution Sharing link setup, and Atlassian Admin `rovo:mcp` enablement steps. See [DEVPOST_SUBMISSION.md](./DEVPOST_SUBMISSION.md) and [DEMO_SCRIPT_3MIN.md](./DEMO_SCRIPT_3MIN.md) for Codegeist 2026 submission and demo walkthrough details.

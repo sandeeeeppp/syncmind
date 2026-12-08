@@ -64,7 +64,7 @@
 \large Cross-Agent Stateful Working Memory \& Contract Kernel for Atlassian Forge}
 \author{Target Hackathon: \textbf{Codegeist 2026} (``Build with context. Ship with confidence.'')\\
 Submission Deadline: \textbf{December 22, 2026 (12:00 PM PST)}}
-\date{Last Verified Build: \textbf{v3.2.0} (\texttt{development} on \texttt{one-atlas-gpnz.atlassian.net})}
+\date{Last Verified Build: \textbf{v3.5.0} (\texttt{development} on \texttt{one-atlas-gpnz.atlassian.net}) / \textbf{v2.0.0} (\texttt{production}, \emph{Runs on Atlassian})}
 
 \begin{document}
 \maketitle
@@ -384,8 +384,9 @@ To let judges, teammates, and users experience the full cross-agent story in 30 
 
 \subsection*{What Is Done \& Verified}
 \begin{itemize}[leftmargin=1.5em, itemsep=2pt]
-  \item \textbf{Build, Lint \& Eligibility:} \texttt{npm run typecheck}, \texttt{npm run build:ui}, \texttt{npm test} (\textbf{32/32 tests}), \texttt{forge lint} (\texttt{No issues found}), and \texttt{forge eligibility} (\emph{Runs on Atlassian} for \textbf{v3.2.0}) all PASS.
+  \item \textbf{Build, Lint \& Eligibility:} \texttt{npm run typecheck}, \texttt{npm run build:ui}, \texttt{npm test} (\textbf{33/33 tests}), \texttt{forge lint} (\texttt{No issues found}), and \texttt{forge eligibility} (\emph{Runs on Atlassian} for \textbf{development v3.5.0} and \textbf{production v2.0.0}) all PASS.
   \item \textbf{Live Cloud Install:} Installed on free 90-day Forge Rovo demo site \texttt{https://one-atlas-gpnz.atlassian.net} (Jira required + Confluence connected, Major Version \texttt{3}, status \texttt{Up-to-date}). \texttt{Expose tools to MCP-compatible apps} is \textbf{Enabled} in \texttt{admin.atlassian.com}.
+  \item \textbf{Production \& Judge Packaging:} Fresh-site project auto-discovery (\texttt{getAccessibleProjects}), Jira Dark Mode (\texttt{view.theme.enable()} + \texttt{--ds-*} tokens), \texttt{DEVPOST\_SUBMISSION.md}, and \texttt{DEMO\_SCRIPT\_3MIN.md} ready.
   \item \textbf{Un-Mocked Live E2E Proof (\texttt{forge logs}):}
   \begin{itemize}[leftmargin=1.2em, itemsep=1pt]
     \item \emph{UX Polish \& 1-Click Global Nav:} Verified \texttt{Apps -> SyncMind Control Plane} (\texttt{jira:globalPage}), wrapping sidebar layout beside Rovo Chat, and clean developer-focused copy.

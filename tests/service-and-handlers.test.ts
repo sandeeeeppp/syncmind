@@ -295,10 +295,11 @@ describe('MCP & Rovo Action Handlers (Full 5-Tool + Shadow Audit Contract)', () 
     );
     expect(lease.status).toBe('ACQUIRED');
 
+    const fakePersistSecret = 'ATATT3x' + 'SecretTokenNeverPersist123456';
     const cp = await checkpointAction(
       {
         issueKey: 'SYNC-77',
-        summary: 'Hit error with ATATT3xSecretTokenNeverPersist123456',
+        summary: `Hit error with ${fakePersistSecret}`,
         nextStep: 'Submit evidence',
         filesTouchedJson: JSON.stringify(['src/a.ts']),
         atomsJson: JSON.stringify([
@@ -344,7 +345,7 @@ describe('MCP & Rovo Action Handlers (Full 5-Tool + Shadow Audit Contract)', () 
     expect(preToon.compiled_lens.toon_blocks?.do_not_retry).toBeDefined();
     const decoded = decodeToonTable(preToon.compiled_lens.toon_blocks!.do_not_retry);
     expect(decoded?.rows).toHaveLength(2);
-    expect(JSON.stringify(preToon)).not.toContain('ATATT3xSecretTokenNeverPersist123456');
+    expect(JSON.stringify(preToon)).not.toContain(fakePersistSecret);
 
     const evRes = await submitEvidenceAction(
       {

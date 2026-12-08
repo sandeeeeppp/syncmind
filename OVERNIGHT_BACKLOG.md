@@ -39,7 +39,7 @@
   2. Browser inspection screenshots confirm clean readability in Light + Dark Mode and narrow sidebar.
 
 ### `[P0-4]` Clean Repo Security & Judge Package Prep
-- **Status:** `IN_PROGRESS` (assigned to `@builder-2` — includes `[P0-4a]` secret-scan safety + Devpost + 3-min video script + aligned docs)
+- **Status:** `DONE` (verified by `@verifier-2` #56: 0 real secret leaks, concatenated fixtures for GitHub Push Protection, `DEVPOST_SUBMISSION.md` & `DEMO_SCRIPT_3MIN.md` created, docs aligned)
 - **Owner:** `@builder`
 - **Scope:**
   - Scan all tracked files (`git ls-files`, `.ts`, `.tsx`, `.md`, `.tex`, `.json`, `.yml`) to verify zero leaked Atlassian API tokens (`ATATT3x...` real tokens), OAuth tokens, personal passwords, or local scratch artifacts. (Ensure intentional test fixture strings are clearly harmless mock patterns if any.)
@@ -49,7 +49,7 @@
   2. `DEVPOST_SUBMISSION.md`, `DEMO_SCRIPT_3MIN.md`, `README.md`, and `JUDGES.md` are cohesive, accurate, and match live `v3.3.0+`.
 
 ### `[P1-5]` Regression Tests for All Live Bugs Caught Today
-- **Status:** `TODO`
+- **Status:** `IN_PROGRESS` (assigned to `@builder-2` — includes `[P1-5a]` 4 regression test additions)
 - **Owner:** `@builder`
 - **Scope:**
   - Expand automated Vitest suite covering every live bug discovered today:

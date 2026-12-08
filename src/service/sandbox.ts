@@ -201,9 +201,10 @@ export async function runFourEpochSandbox(projectKey = 'SYNC'): Promise<SandboxS
     ttlSeconds: 900,
     passport: cursor
   });
+  const demoSyntheticToken = 'ATATT3x' + 'DemoLeakToken1234567890abcdef';
   const e1Cp = await svc.checkpoint({
     issueKey,
-    summary: 'Added token rotation; hit Redis CROSSSLOT failure during Lua scan with token ATATT3xDemoLeakToken1234567890abcdef',
+    summary: `Added token rotation; hit Redis CROSSSLOT failure during Lua scan with token ${demoSyntheticToken}`,
     filesTouched: ['src/auth/refresh.ts', 'src/store/redis.ts'],
     nextStep: 'Switch to {auth:tok} hash-tagged family keys',
     leaseToken: e1Lease.lease.token,
@@ -220,7 +221,7 @@ export async function runFourEpochSandbox(projectKey = 'SYNC'): Promise<SandboxS
         kind: 'NEGATIVE_KNOWLEDGE',
         symbol: 'auth.redis.scan',
         scope: 'src/store/redis.ts',
-        statement: 'Do not run un-tagged KEYS/SCAN Lua script on Redis cluster; leaked ATATT3xDemoLeakToken1234567890abcdef in debug log',
+        statement: `Do not run un-tagged KEYS/SCAN Lua script on Redis cluster; leaked ${demoSyntheticToken} in debug log`,
         failure_reason: 'CROSSSLOT Keys in request do not hash to the same slot'
       }
     ]

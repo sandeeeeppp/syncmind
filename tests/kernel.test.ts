@@ -97,13 +97,18 @@ function makeEmptyState(overrides: Partial<IssueMemoryState> = {}): IssueMemoryS
 
 describe('SyncMind Redactor', () => {
   it('redacts Atlassian tokens, JWTs, AWS keys, auth headers, URLs, and kv secrets without mutating input', () => {
+    const fakeAtlassian = 'ATATT3x' + 'FfGF0abcd1234567890efghij';
+    const fakeJwt =
+      'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.' + 'eyJzdWIiOiIxMjM0NTY3ODkwIn0.' + 'abc123def456';
+    const fakeSk = 'sk-proj-' + '1234567890abcdef123456';
+    const fakeAws = 'AKIA' + 'IOSFODNN7EXAMPLE';
     const raw = {
-      note: 'Used ATATT3xFfGF0abcd1234567890efghij and eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abc123def456',
+      note: `Used ${fakeAtlassian} and ${fakeJwt}`,
       nested: [
-        'Authorization: Bearer my-super-secret-bearer-token',
-        'https://alice:s3cr3tPass@example.atlassian.net/rest/api/3',
-        'api_key="sk-proj-1234567890abcdef123456"',
-        'AKIAIOSFODNN7EXAMPLE'
+        'Authorization: Bearer ' + 'my-super-secret-bearer-token',
+        'https://alice:' + 's3cr3tPass@example.atlassian.net/rest/api/3',
+        `api_key="${fakeSk}"`,
+        fakeAws
       ]
     };
     const snapshot = JSON.stringify(raw);
@@ -115,13 +120,14 @@ describe('SyncMind Redactor', () => {
     expect(res.value.note).toContain('[REDACTED:JWT]');
     expect(res.value.nested[0]).toContain('[REDACTED:AUTH_CREDENTIAL]');
     expect(res.value.nested[1]).toContain('https://[REDACTED:USER]:[REDACTED:PASSWORD]@');
-    expect(res.value.nested[2]).not.toContain('sk-proj-1234567890abcdef123456');
+    expect(res.value.nested[2]).not.toContain(fakeSk);
     expect(res.value.nested[3]).toContain('[REDACTED:AWS_KEY]');
   });
 
   it('handles empty strings and PEM blocks safely', () => {
     expect(redactString('').redactionCount).toBe(0);
-    const pem = '-----BEGIN RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA\n-----END RSA PRIVATE KEY-----';
+    const pem =
+      '-----BEGIN ' + 'RSA PRIVATE KEY-----\nMIIEowIBAAKCAQEA\n-----END ' + 'RSA PRIVATE KEY-----';
     const res = redactString(pem);
     expect(res.value).toBe('[REDACTED:PEM_PRIVATE_KEY]');
     expect(res.redactedTypes).toContain('PEM_PRIVATE_KEY');
@@ -380,6 +386,7 @@ describe('Pure-TS BM25 + RRF + Letta Paging & TOON', () => {
 
   it('compiles role-budgeted lenses in both json and toon formats while redacting secrets', () => {
     const state = makeEmptyState();
+    const fakeLensSecret = 'ATATT3x' + 'SecretTokenValue1234567890';
     const rec = reconcileMemoryBatch(
       [],
       [
@@ -387,7 +394,7 @@ describe('Pure-TS BM25 + RRF + Letta Paging & TOON', () => {
           kind: 'NEGATIVE_KNOWLEDGE',
           symbol: 's1',
           scope: 'f1.ts',
-          statement: 'Failed with ATATT3xSecretTokenValue1234567890',
+          statement: `Failed with ${fakeLensSecret}`,
           failure_reason: 'Timeout'
         },
         {
@@ -406,7 +413,7 @@ describe('Pure-TS BM25 + RRF + Letta Paging & TOON', () => {
     const lensToon = compileRoleLens(state, { role: 'implementer', format: 'toon' });
     expect(lensToon.format).toBe('toon');
     expect(lensToon.toon_blocks?.do_not_retry).toBeDefined();
-    expect(JSON.stringify(lensToon)).not.toContain('ATATT3xSecretTokenValue1234567890');
+    expect(JSON.stringify(lensToon)).not.toContain(fakeLensSecret);
 
     const lensHandoff = compileRoleLens(state, { role: 'model_handoff', format: 'json' });
     expect(lensHandoff.role).toBe('model_handoff');
