@@ -1,0 +1,386 @@
+modules:
+  rovo:mcp:
+    - key: syncmind-mcp-server
+      name: SyncMind Memory MCP
+      tools:
+        - syncmind-preflight
+        - syncmind-acquire-lease
+        - syncmind-checkpoint
+        - syncmind-submit-evidence
+        - syncmind-resolve-loop
+  rovo:agent:
+    - key: syncmind-shadow-reviewer
+      name: SyncMind Shadow Reviewer
+      description: Audits AC-to-Evidence Confidence Receipts against Jira ACs and Confluence ADRs.
+      icon: resource:res-icons;syncmind-icon.svg
+      prompt: |
+        You are the SyncMind Shadow Reviewer. Always inspect working memory with syncmind-preflight
+        (role="human_reviewer") before evaluating evidence. Check whether the 3-component vector
+        clock (J, C, A) shows stale Jira Acceptance Criteria (J) or Confluence ADR specs (C), inspect
+        any INVALIDATED bi-temporal atoms, DO_NOT_RETRY guardrails, and sibling_collisions.
+        Flag any specification drift via syncmind-flag-drift and record a strict verdict via
+        syncmind-write-verdict (passing observedClockJson from preflight and citing AC IDs + artifact refs):
+        BLOCKED if any required AC fails or <50% coverage with missing required ACs;
+        DRIFT if observedClock lags (J, C), unresolved HIGH drift/collision exists, or <100% coverage;
+        PASS only when 100% of required ACs are verified at the current (J, C) clock.
+      conversationStarters:
+        - Audit this Jira issue for spec drift and missing AC evidence
+        - Check whether Confluence ADR updates invalidated current work
+      actions:
+        - syncmind-preflight
+        - syncmind-write-verdict
+        - syncmind-flag-drift
+      skills:
+        - syncmind-audit
+  rovo:skill:
+    - key: syncmind-audit
+      source:
+        dir: skills/syncmind-audit
+      dependencies:
+        tools:
+          - syncmind-preflight
+          - syncmind-write-verdict
+          - syncmind-flag-drift
+  action:
+    - key: syncmind-preflight
+      name: SyncMind Preflight
+      description: Retrieve role-budgeted working memory lens, vector clock (J,C,A), DO_NOT_RETRY guardrails, and AC receipt for a Jira issue.
+      actionVerb: GET
+      function: fn-preflight
+      inputs:
+        issueKey:
+          title: Issue Key
+          description: Jira issue key (e.g. SYNC-42)
+          type: string
+        role:
+          title: Lens Role
+          description: Role lens (implementer, model_handoff, human_reviewer, pm_drift)
+          type: string
+        format:
+          title: Lens Format
+          description: Output format (json or toon)
+          type: string
+        query:
+          title: Search Query
+          description: Optional BM25+RRF retrieval focus query
+          type: string
+        page:
+          title: Archival Page
+          description: Archival pagination page number (default 1)
+          type: integer
+        client:
+          title: Agent Client
+          description: Caller client identifier (e.g. cursor, claude-code, antigravity)
+          type: string
+        model:
+          title: Agent Model
+          description: Caller model identifier
+          type: string
+        sessionId:
+          title: Session ID
+          description: Caller session identifier for passport tracking
+          type: string
+    - key: syncmind-acquire-lease
+      name: SyncMind Acquire Lease
+      description: Acquire or renew a cooperative advisory lease on a Jira issue before editing code.
+      actionVerb: CREATE
+      function: fn-acquire-lease
+      inputs:
+        issueKey:
+          title: Issue Key
+          description: Jira issue key (e.g. SYNC-42)
+          type: string
+        intent:
+          title: Intent
+          description: Short description of planned implementation task
+          type: string
+        ttlSeconds:
+          title: Lease TTL Seconds
+          description: Cooperative lease TTL in seconds (30 to 7200)
+          type: integer
+        client:
+          title: Agent Client
+          description: Caller client identifier
+          type: string
+        model:
+          title: Agent Model
+          description: Caller model identifier
+          type: string
+        sessionId:
+          title: Session ID
+          description: Unique session identifier for lease ownership
+          type: string
+    - key: syncmind-checkpoint
+      name: SyncMind Checkpoint
+      description: Persist checkpoint, files touched, and reconciled memory atoms (including DO_NOT_RETRY dead-ends) with secret redaction.
+      actionVerb: UPDATE
+      function: fn-checkpoint
+      inputs:
+        issueKey:
+          title: Issue Key
+          description: Jira issue key (e.g. SYNC-42)
+          type: string
+        summary:
+          title: Checkpoint Summary
+          description: Concise summary of progress or failure encountered
+          type: string
+        nextStep:
+          title: Next Step
+          description: Next concrete action for current or handoff agent
+          type: string
+        filesTouchedJson:
+          title: Files Touched JSON
+          description: JSON array of touched file paths
+          type: string
+        atomsJson:
+          title: Memory Atoms JSON
+          description: JSON array of IncomingAtomInput objects (CONTRACT, DECISION, NEGATIVE_KNOWLEDGE, CONTEXT_FACT)
+          type: string
+        observedClockJson:
+          title: Observed Clock JSON
+          description: JSON object {J, C, A} observed at preflight for drift detection
+          type: string
+        leaseToken:
+          title: Lease Token
+          description: Active cooperative lease token
+          type: string
+        client:
+          title: Agent Client
+          description: Caller client identifier
+          type: string
+        model:
+          title: Agent Model
+          description: Caller model identifier
+          type: string
+        sessionId:
+          title: Session ID
+          description: Caller session identifier
+          type: string
+    - key: syncmind-submit-evidence
+      name: SyncMind Submit Evidence
+      description: Submit AC-mapped test/artifact evidence and compute the deterministic Confidence Receipt.
+      actionVerb: CREATE
+      function: fn-submit-evidence
+      inputs:
+        issueKey:
+          title: Issue Key
+          description: Jira issue key (e.g. SYNC-42)
+          type: string
+        evidenceJson:
+          title: Evidence JSON
+          description: JSON array of {ac_id, claim, artifact_ref, test_command, test_result, confidence}
+          type: string
+        observedClockJson:
+          title: Observed Clock JSON
+          description: JSON object {J, C, A} observed at preflight
+          type: string
+        leaseToken:
+          title: Lease Token
+          description: Active cooperative lease token
+          type: string
+        client:
+          title: Agent Client
+          description: Caller client identifier
+          type: string
+        model:
+          title: Agent Model
+          description: Caller model identifier
+          type: string
+        sessionId:
+          title: Session ID
+          description: Caller session identifier
+          type: string
+    - key: syncmind-resolve-loop
+      name: SyncMind Resolve Loop
+      description: Complete or hand off an agent loop, optionally releasing the cooperative lease and refreshing Confidence Receipt.
+      actionVerb: UPDATE
+      function: fn-resolve-loop
+      inputs:
+        issueKey:
+          title: Issue Key
+          description: Jira issue key (e.g. SYNC-42)
+          type: string
+        resolutionSummary:
+          title: Resolution Summary
+          description: Summary of completion or handoff state
+          type: string
+        outcome:
+          title: Outcome
+          description: COMPLETED, HANDOFF, or BLOCKED
+          type: string
+        releaseLease:
+          title: Release Lease
+          description: Whether to release the active lease (default true)
+          type: boolean
+        leaseToken:
+          title: Lease Token
+          description: Active cooperative lease token
+          type: string
+        client:
+          title: Agent Client
+          description: Caller client identifier
+          type: string
+        model:
+          title: Agent Model
+          description: Caller model identifier
+          type: string
+        sessionId:
+          title: Session ID
+          description: Caller session identifier
+          type: string
+    - key: syncmind-write-verdict
+      name: SyncMind Write Verdict
+      description: Record a Shadow Reviewer Confidence Verdict (PASS, DRIFT, or BLOCKED) for an issue.
+      actionVerb: CREATE
+      function: fn-write-verdict
+      inputs:
+        issueKey:
+          title: Issue Key
+          description: Jira issue key (e.g. SYNC-42)
+          type: string
+        verdict:
+          title: Verdict
+          description: PASS, DRIFT, or BLOCKED
+          type: string
+        rationale:
+          title: Rationale
+          description: Audit explanation citing AC IDs and evidence artifacts
+          type: string
+        observedClockJson:
+          title: Observed Clock JSON
+          description: JSON object {J, C, A} at time of audit
+          type: string
+    - key: syncmind-flag-drift
+      name: SyncMind Flag Drift
+      description: Flag Jira AC or Confluence ADR specification drift on an issue.
+      actionVerb: CREATE
+      function: fn-flag-drift
+      inputs:
+        issueKey:
+          title: Issue Key
+          description: Jira issue key (e.g. SYNC-42)
+          type: string
+        reason:
+          title: Drift Reason
+          description: Description of specification or contract drift
+          type: string
+        severity:
+          title: Severity
+          description: LOW, MEDIUM, or HIGH
+          type: string
+  trigger:
+    - key: syncmind-jira-issue-updated
+      events:
+        - avi:jira:updated:issue
+      function: fn-jira-trigger
+      filter:
+        ignoreSelf: true
+    - key: syncmind-confluence-page-updated
+      events:
+        - avi:confluence:updated:page
+      function: fn-confluence-trigger
+  jira:issueContext:
+    - key: syncmind-issue-context
+      resource: res-jira-context
+      render: native
+      resolver:
+        function: fn-ui-resolver
+      title: SyncMind Memory
+      label: SyncMind
+  confluence:contentBylineItem:
+    - key: syncmind-confluence-byline
+      resource: res-confluence-byline
+      render: native
+      resolver:
+        function: fn-ui-resolver
+      dynamicProperties:
+        function: fn-byline-props
+      title: SyncMind Spec Anchor
+  jira:issuePanel:
+    - key: syncmind-issue-panel
+      resource: res-custom-ui
+      resolver:
+        function: fn-ui-resolver
+      title: SyncMind Working Memory & Audit
+      icon: resource:res-icons;syncmind-icon.svg
+  jira:projectPage:
+    - key: syncmind-project-page
+      resource: res-custom-ui
+      resolver:
+        function: fn-ui-resolver
+      title: SyncMind Control Plane
+  jira:globalPage:
+    - key: syncmind-global-page
+      resource: res-custom-ui
+      resolver:
+        function: fn-ui-resolver
+      title: SyncMind Control Plane
+      icon: resource:res-icons;syncmind-icon.svg
+  function:
+    - key: fn-preflight
+      handler: handlers/actions.preflightAction
+    - key: fn-acquire-lease
+      handler: handlers/actions.acquireLeaseAction
+    - key: fn-checkpoint
+      handler: handlers/actions.checkpointAction
+    - key: fn-submit-evidence
+      handler: handlers/actions.submitEvidenceAction
+    - key: fn-resolve-loop
+      handler: handlers/actions.resolveLoopAction
+    - key: fn-write-verdict
+      handler: handlers/actions.writeVerdictAction
+    - key: fn-flag-drift
+      handler: handlers/actions.flagDriftAction
+    - key: fn-jira-trigger
+      handler: handlers/triggers.jiraIssueUpdatedTrigger
+    - key: fn-confluence-trigger
+      handler: handlers/triggers.confluencePageUpdatedTrigger
+    - key: fn-byline-props
+      handler: handlers/resolvers.confluenceBylineDynamicProps
+    - key: fn-ui-resolver
+      handler: handlers/resolvers.handler
+resources:
+  - key: res-jira-context
+    path: src/frontend/jira-context.tsx
+  - key: res-confluence-byline
+    path: src/frontend/confluence-byline.tsx
+  - key: res-custom-ui
+    path: static/syncmind-ui/dist
+  - key: res-icons
+    path: static/icons
+permissions:
+  scopes:
+    - storage:app
+    - read:jira-work
+    - write:jira-work
+    - read:jira-user
+    - read:page:confluence
+    - write:page:confluence
+    - read:confluence-content.summary
+    - read:content-details:confluence
+    - read:content.property:confluence
+    - write:content.property:confluence
+    - read:graph:issue:jira
+    - read:graph:project:jira
+    - read:graph:page:confluence
+    - read:graph:user:atlassian
+    - read:graph:team:atlassian
+app:
+  id: ari:cloud:ecosystem::app/e92f7179-53ac-43b6-b9e4-09f1a379474c
+  runtime:
+    name: nodejs22.x
+    memoryMB: 256
+    architecture: arm64
+  compatibility:
+    jira:
+      required: true
+    confluence:
+      required: false
+  rovo:
+    tag: syncmind
+    description: Cross-agent working memory, cooperative leases & AC contract verification for Jira.
+    keywords:
+      - memory
+      - contracts
+      - drift
+      - mcp
