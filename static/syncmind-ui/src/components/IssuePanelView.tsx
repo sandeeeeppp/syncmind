@@ -69,6 +69,7 @@ export const IssuePanelView: React.FC<IssuePanelViewProps> = ({ issueKey }) => {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [clipboardFallback, setClipboardFallback] = useState<{ label: string; text: string } | null>(null);
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [previewAutopsy, setPreviewAutopsy] = useState<IssueMemoryState['reopen_autopsies'][number] | null>(null);
 
@@ -101,9 +102,11 @@ export const IssuePanelView: React.FC<IssuePanelViewProps> = ({ issueKey }) => {
   const copyText = async (label: string, text: string) => {
     try {
       await navigator.clipboard.writeText(text);
+      setClipboardFallback(null);
       setNotice(`${label} copied to clipboard.`);
     } catch {
-      setNotice(`${label} ready (clipboard unavailable in iframe — select text manually).`);
+      setClipboardFallback({ label, text });
+      setNotice(`${label} displayed below (clipboard unavailable in iframe — select & copy).`);
     }
   };
 
@@ -196,9 +199,14 @@ export const IssuePanelView: React.FC<IssuePanelViewProps> = ({ issueKey }) => {
     ((state!.lease!.clock_at_acquire.J < state!.clock.J) ||
       (state!.lease!.clock_at_acquire.C < state!.clock.C));
 
-  const tokenRatio = lens
-    ? Math.min(100, Math.round((lens.estimated_tokens / Math.max(1, lens.token_budget)) * 100))
-    : 0;
+  const progressClass =
+    receipt?.verdict === 'PASS'
+      ? 'sm-progress-pass'
+      : receipt?.verdict === 'BLOCKED'
+        ? 'sm-progress-blocked'
+        : receipt?.verdict === 'DRIFT'
+          ? 'sm-progress-warn'
+          : '';
 
   const lensText =
     lens?.format === 'toon' && lens.toon_blocks
@@ -264,6 +272,17 @@ export const IssuePanelView: React.FC<IssuePanelViewProps> = ({ issueKey }) => {
 
       {error && <div className="sm-banner sm-banner-error">{error}</div>}
       {notice && <div className="sm-banner sm-banner-info">{notice}</div>}
+      {clipboardFallback && (
+        <div className="sm-card sm-card-white sm-mb-12">
+          <div className="sm-card-title">
+            <span>{clipboardFallback.label} (Select &amp; Copy)</span>
+            <button className="sm-btn" onClick={() => setClipboardFallback(null)}>
+              Dismiss
+            </button>
+          </div>
+          <pre className="sm-code">{clipboardFallback.text}</pre>
+        </div>
+      )}
 
       {(leaseStale || unresolvedDrifts.length > 0) && (
         <div className="sm-banner sm-banner-drift">
@@ -311,7 +330,7 @@ export const IssuePanelView: React.FC<IssuePanelViewProps> = ({ issueKey }) => {
             </span>
           </div>
           <progress
-            className={`sm-progress ${tokenRatio > 85 ? 'sm-progress-warn' : ''}`}
+            className={`sm-progress ${progressClass}`}
             max={100}
             value={receipt?.coverage_score ?? 0}
             aria-label="Acceptance Criteria Coverage"
@@ -373,42 +392,44 @@ export const IssuePanelView: React.FC<IssuePanelViewProps> = ({ issueKey }) => {
         {receipt ? (
           <>
             <p className="sm-m0-mb8">{receipt.summary}</p>
-            <table className="sm-table">
-              <thead>
-                <tr>
-                  <th>AC</th>
-                  <th>Requirement</th>
-                  <th>Status</th>
-                  <th>Confidence</th>
-                  <th>Evidence Refs</th>
-                </tr>
-              </thead>
-              <tbody>
-                {receipt.ac_matrix.map((row) => (
-                  <tr key={row.ac_id}>
-                    <td>
-                      <strong>{row.ac_id}</strong>
-                    </td>
-                    <td>{row.requirement}</td>
-                    <td>
-                      <span
-                        className={
-                          row.status === 'VERIFIED'
-                            ? 'sm-pill sm-pill-pass'
-                            : row.status === 'FAILED'
-                              ? 'sm-pill sm-pill-blocked'
-                              : 'sm-pill sm-pill-drift'
-                        }
-                      >
-                        {row.status}
-                      </span>
-                    </td>
-                    <td>{Math.round(row.confidence * 100)}%</td>
-                    <td>{row.evidence_refs.join(', ') || '—'}</td>
+            <div className="sm-table-wrap">
+              <table className="sm-table">
+                <thead>
+                  <tr>
+                    <th>AC</th>
+                    <th>Requirement</th>
+                    <th>Status</th>
+                    <th>Confidence</th>
+                    <th>Evidence Refs</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody>
+                  {receipt.ac_matrix.map((row) => (
+                    <tr key={row.ac_id}>
+                      <td>
+                        <strong>{row.ac_id}</strong>
+                      </td>
+                      <td>{row.requirement}</td>
+                      <td>
+                        <span
+                          className={
+                            row.status === 'VERIFIED'
+                              ? 'sm-pill sm-pill-pass'
+                              : row.status === 'FAILED'
+                                ? 'sm-pill sm-pill-blocked'
+                                : 'sm-pill sm-pill-drift'
+                          }
+                        >
+                          {row.status}
+                        </span>
+                      </td>
+                      <td>{Math.round(row.confidence * 100)}%</td>
+                      <td>{row.evidence_refs.join(', ') || '—'}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           </>
         ) : (
           <div>

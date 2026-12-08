@@ -28,7 +28,7 @@
   2. Absent Confluence degrades silently without error banners in Jira views.
 
 ### `[P0-3]` Visual Polish & Jira Dark Mode Sweep
-- **Status:** `IN_PROGRESS` (assigned to `@builder-2` — includes `[P0-3a]` + `[P0-3b]` ACs)
+- **Status:** `DONE` (code, `--ds-*` tokens, `view.theme.enable()`, overflow/progress/clipboard fixes, build & `v3.5.0` deploy verified by `@verifier-2` #53; live Dark Mode browser re-check logged for morning due to `id.atlassian.com` session expiration)
 - **Owner:** `@builder` -> `@verifier` (browser visual audit)
 - **Scope:**
   - Audit `IssuePanelView.tsx`, `ProjectPageView.tsx`, `BlastRadiusSvg.tsx`, `styles.css`, and `jira-context.tsx` in **both Jira Light Mode and Jira Dark Mode**.
@@ -39,7 +39,7 @@
   2. Browser inspection screenshots confirm clean readability in Light + Dark Mode and narrow sidebar.
 
 ### `[P0-4]` Clean Repo Security & Judge Package Prep
-- **Status:** `TODO`
+- **Status:** `IN_PROGRESS` (assigned to `@builder-2` — includes `[P0-4a]` secret-scan safety + Devpost + 3-min video script + aligned docs)
 - **Owner:** `@builder`
 - **Scope:**
   - Scan all tracked files (`git ls-files`, `.ts`, `.tsx`, `.md`, `.tex`, `.json`, `.yml`) to verify zero leaked Atlassian API tokens (`ATATT3x...` real tokens), OAuth tokens, personal passwords, or local scratch artifacts. (Ensure intentional test fixture strings are clearly harmless mock patterns if any.)

@@ -1,20 +1,27 @@
 :root {
-  --sm-bg: #ffffff;
-  --sm-surface: #f7f8f9;
-  --sm-surface-2: #f1f2f4;
-  --sm-border: #dfe1e6;
-  --sm-text: #172b4d;
-  --sm-muted: #5e6c84;
-  --sm-brand: #0c66e4;
-  --sm-brand-bg: #e9f2ff;
-  --sm-pass: #1f845a;
-  --sm-pass-bg: #dcfff1;
-  --sm-drift: #a54800;
-  --sm-drift-bg: #fff7d6;
-  --sm-blocked: #ae2e24;
-  --sm-blocked-bg: #ffeceb;
-  --sm-purple: #5e4db2;
-  --sm-purple-bg: #f3f0ff;
+  --sm-bg: var(--ds-surface, #ffffff);
+  --sm-surface: var(--ds-surface-sunken, #f7f8f9);
+  --sm-surface-raised: var(--ds-surface-raised, #ffffff);
+  --sm-surface-2: var(--ds-surface-sunken, #f1f2f4);
+  --sm-border: var(--ds-border, #dfe1e6);
+  --sm-text: var(--ds-text, #172b4d);
+  --sm-text-inverse: var(--ds-text-inverse, #ffffff);
+  --sm-muted: var(--ds-text-subtle, #5e6c84);
+  --sm-brand: var(--ds-background-brand-bold, #0c66e4);
+  --sm-brand-hover: var(--ds-background-brand-bold-hovered, #0055cc);
+  --sm-brand-text: var(--ds-text-selected, #0c66e4);
+  --sm-brand-bg: var(--ds-background-selected, #e9f2ff);
+  --sm-brand-border: var(--ds-border-selected, #85b8ff);
+  --sm-pass: var(--ds-text-success, #1f845a);
+  --sm-pass-bg: var(--ds-background-success, #dcfff1);
+  --sm-drift: var(--ds-text-warning, #a54800);
+  --sm-drift-bg: var(--ds-background-warning, #fff7d6);
+  --sm-drift-border: var(--ds-border-warning, #f5cd47);
+  --sm-blocked: var(--ds-text-danger, #ae2e24);
+  --sm-blocked-bg: var(--ds-background-danger, #ffeceb);
+  --sm-blocked-border: var(--ds-border-danger, #f87168);
+  --sm-purple: var(--ds-text-discovery, #5e4db2);
+  --sm-purple-bg: var(--ds-background-discovery, #f3f0ff);
   --sm-radius: 8px;
 }
 
@@ -99,16 +106,16 @@ body {
 .sm-btn-primary {
   background: var(--sm-brand);
   border-color: var(--sm-brand);
-  color: #ffffff;
+  color: var(--sm-text-inverse);
 }
 
 .sm-btn-primary:hover:not(:disabled) {
-  background: #0055cc;
+  background: var(--sm-brand-hover);
 }
 
 .sm-btn-danger {
   background: var(--sm-blocked-bg);
-  border-color: #f87168;
+  border-color: var(--sm-blocked-border);
   color: var(--sm-blocked);
 }
 
@@ -117,8 +124,9 @@ body {
   border-radius: 6px;
   padding: 5px 8px;
   font-size: 12px;
-  background: #ffffff;
+  background: var(--sm-surface-raised);
   color: var(--sm-text);
+  max-width: 100%;
 }
 
 .sm-pill {
@@ -150,7 +158,7 @@ body {
 
 .sm-pill-brand {
   background: var(--sm-brand-bg);
-  color: var(--sm-brand);
+  color: var(--sm-brand-text);
 }
 
 .sm-pill-purple {
@@ -185,7 +193,7 @@ body {
 }
 
 .sm-card-white {
-  background: #ffffff;
+  background: var(--sm-surface-raised);
 }
 
 .sm-card-title {
@@ -259,8 +267,28 @@ body {
   border-radius: 999px;
 }
 
+.sm-progress-pass::-webkit-progress-value {
+  background: var(--sm-pass);
+}
+
+.sm-progress-pass::-moz-progress-bar {
+  background: var(--sm-pass);
+}
+
 .sm-progress-warn::-webkit-progress-value {
   background: var(--sm-drift);
+}
+
+.sm-progress-warn::-moz-progress-bar {
+  background: var(--sm-drift);
+}
+
+.sm-progress-blocked::-webkit-progress-value {
+  background: var(--sm-blocked);
+}
+
+.sm-progress-blocked::-moz-progress-bar {
+  background: var(--sm-blocked);
 }
 
 .sm-list {
@@ -273,7 +301,7 @@ body {
 }
 
 .sm-list-item {
-  background: #ffffff;
+  background: var(--sm-surface-raised);
   border: 1px solid var(--sm-border);
   border-radius: 6px;
   padding: 8px 10px;
@@ -281,7 +309,12 @@ body {
 
 .sm-dead-end {
   border-left: 3px solid var(--sm-blocked);
-  background: #fff9f8;
+  background: var(--sm-blocked-bg);
+}
+
+.sm-table-wrap {
+  width: 100%;
+  overflow-x: auto;
 }
 
 .sm-table {
@@ -296,6 +329,7 @@ body {
   padding: 6px 8px;
   border-bottom: 1px solid var(--sm-border);
   vertical-align: top;
+  overflow-wrap: anywhere;
 }
 
 .sm-table th {
@@ -308,11 +342,13 @@ body {
 .sm-code {
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
   font-size: 11px;
-  background: #172b4d;
-  color: #f4f5f7;
+  background: var(--sm-surface-2);
+  color: var(--sm-text);
+  border: 1px solid var(--sm-border);
   padding: 10px;
   border-radius: 6px;
   overflow-x: auto;
+  overflow-wrap: anywhere;
   white-space: pre-wrap;
   margin: 6px 0 0 0;
 }
@@ -339,8 +375,8 @@ body {
 
 .sm-tab-active {
   background: var(--sm-brand-bg);
-  color: var(--sm-brand);
-  border-color: #cce0ff;
+  color: var(--sm-brand-text);
+  border-color: var(--sm-brand-border);
 }
 
 .sm-heatmap-grid {
@@ -353,7 +389,7 @@ body {
   border: 1px solid var(--sm-border);
   border-radius: 8px;
   padding: 10px;
-  background: #ffffff;
+  background: var(--sm-surface-raised);
 }
 
 .sm-heat-low {
@@ -380,7 +416,8 @@ body {
   border: 1px solid var(--sm-border);
   border-radius: 8px;
   padding: 8px 10px;
-  background: #ffffff;
+  background: var(--sm-surface-raised);
+  color: var(--sm-text);
   cursor: pointer;
 }
 
@@ -392,7 +429,7 @@ body {
 .sm-svg-wrap {
   width: 100%;
   overflow-x: auto;
-  background: #ffffff;
+  background: var(--sm-surface-raised);
   border: 1px solid var(--sm-border);
   border-radius: 8px;
   padding: 8px;
@@ -408,20 +445,20 @@ body {
 .sm-banner-error {
   background: var(--sm-blocked-bg);
   color: var(--sm-blocked);
-  border: 1px solid #f87168;
+  border: 1px solid var(--sm-blocked-border);
 }
 
 .sm-banner-info {
   background: var(--sm-brand-bg);
-  color: var(--sm-brand);
-  border: 1px solid #85b8ff;
+  color: var(--sm-brand-text);
+  border: 1px solid var(--sm-brand-border);
 }
 
 
 .sm-banner-drift {
   background: var(--sm-drift-bg);
   color: var(--sm-drift);
-  border: 1px solid #f5cd47;
+  border: 1px solid var(--sm-drift-border);
 }
 
 .sm-legend {
@@ -459,12 +496,17 @@ body {
   margin-bottom: 4px;
 }
 
+.sm-onboarding-list code {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
 .sm-input {
   border: 1px solid var(--sm-border);
   border-radius: 6px;
   padding: 5px 8px;
   font-size: 12px;
-  background: #ffffff;
+  background: var(--sm-surface-raised);
   color: var(--sm-text);
   width: 110px;
   text-transform: uppercase;

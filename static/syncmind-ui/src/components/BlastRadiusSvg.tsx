@@ -166,23 +166,23 @@ export const BlastRadiusSvg: React.FC<BlastRadiusSvgProps> = ({
   const selectedNode = selectedId ? nodeMap.get(selectedId) ?? null : null;
 
   const fillFor = (kind: GraphNodeView['kind']) => {
-    if (kind === 'center') return '#0c66e4';
-    if (kind === 'conf') return '#5e4db2';
-    if (kind === 'blocked') return '#ae2e24';
-    if (kind === 'drift') return '#a54800';
-    if (kind === 'hop2') return '#5e6c84';
-    return '#1f845a';
+    if (kind === 'center') return 'var(--ds-background-brand-bold, #0c66e4)';
+    if (kind === 'conf') return 'var(--ds-background-discovery-bold, #5e4db2)';
+    if (kind === 'blocked') return 'var(--ds-background-danger-bold, #ae2e24)';
+    if (kind === 'drift') return 'var(--ds-background-warning-bold, #a54800)';
+    if (kind === 'hop2') return 'var(--ds-background-neutral-bold, #5e6c84)';
+    return 'var(--ds-background-success-bold, #1f845a)';
   };
 
   return (
     <div className="sm-svg-wrap">
       <div className="sm-legend">
-        <span><i className="sm-dot" style={{ background: '#0c66e4' }} /> Core</span>
-        <span><i className="sm-dot" style={{ background: '#1f845a' }} /> Healthy 1-Hop</span>
-        <span><i className="sm-dot" style={{ background: '#5e4db2' }} /> Confluence ADR</span>
-        <span><i className="sm-dot" style={{ background: '#a54800' }} /> Drift / Trap</span>
-        <span><i className="sm-dot" style={{ background: '#ae2e24' }} /> Collision / Blocked</span>
-        <span><i className="sm-dot" style={{ background: '#5e6c84' }} /> 2-Hop</span>
+        <span><i className="sm-dot" style={{ background: 'var(--ds-background-brand-bold, #0c66e4)' }} /> Core</span>
+        <span><i className="sm-dot" style={{ background: 'var(--ds-background-success-bold, #1f845a)' }} /> Healthy 1-Hop</span>
+        <span><i className="sm-dot" style={{ background: 'var(--ds-background-discovery-bold, #5e4db2)' }} /> Confluence ADR</span>
+        <span><i className="sm-dot" style={{ background: 'var(--ds-background-warning-bold, #a54800)' }} /> Drift / Trap</span>
+        <span><i className="sm-dot" style={{ background: 'var(--ds-background-danger-bold, #ae2e24)' }} /> Collision / Blocked</span>
+        <span><i className="sm-dot" style={{ background: 'var(--ds-background-neutral-bold, #5e6c84)' }} /> 2-Hop</span>
         {hiddenCount > 0 && <span className="sm-pill sm-pill-neutral">+{hiddenCount} more</span>}
       </div>
 
@@ -194,7 +194,7 @@ export const BlastRadiusSvg: React.FC<BlastRadiusSvgProps> = ({
       >
         <defs>
           <marker id="sm-arrow" markerWidth="6" markerHeight="6" refX="5" refY="3" orient="auto">
-            <path d="M0,0 L6,3 L0,6 Z" fill="#8993a4" />
+            <path d="M0,0 L6,3 L0,6 Z" fill="var(--ds-icon-subtle, #8993a4)" />
           </marker>
         </defs>
 
@@ -211,12 +211,12 @@ export const BlastRadiusSvg: React.FC<BlastRadiusSvgProps> = ({
                 y1={a.y}
                 x2={b.x}
                 y2={b.y}
-                stroke={lk.isConflict ? '#ae2e24' : '#b3bac5'}
+                stroke={lk.isConflict ? 'var(--ds-border-danger, #ae2e24)' : 'var(--ds-border, #b3bac5)'}
                 strokeWidth={lk.isConflict ? '2' : '1.6'}
                 strokeDasharray={lk.label === '2-hop' ? '4 3' : undefined}
                 markerEnd="url(#sm-arrow)"
               />
-              <text x={mx} y={my - 4} textAnchor="middle" fontSize="9" fill="#5e6c84">
+              <text x={mx} y={my - 4} textAnchor="middle" fontSize="9" fill="var(--ds-text-subtle, #5e6c84)">
                 {lk.label.slice(0, 18)}
               </text>
             </g>
@@ -238,7 +238,7 @@ export const BlastRadiusSvg: React.FC<BlastRadiusSvgProps> = ({
               height={44}
               rx={8}
               fill={fillFor(n.kind)}
-              stroke={selectedId === n.id ? '#172b4d' : '#ffffff'}
+              stroke={selectedId === n.id ? 'var(--ds-text, #172b4d)' : 'var(--ds-surface-raised, #ffffff)'}
               strokeWidth={selectedId === n.id ? '3' : '2'}
             />
             <text
@@ -247,11 +247,11 @@ export const BlastRadiusSvg: React.FC<BlastRadiusSvgProps> = ({
               textAnchor="middle"
               fontSize="11"
               fontWeight="700"
-              fill="#ffffff"
+              fill="var(--ds-text-inverse, #ffffff)"
             >
               {n.label.slice(0, 14)}
             </text>
-            <text x={0} y={13} textAnchor="middle" fontSize="9" fill="#f4f5f7">
+            <text x={0} y={13} textAnchor="middle" fontSize="9" fill="var(--ds-text-inverse, #ffffff)" opacity={0.9}>
               {n.sub.slice(0, 16)}
             </text>
           </g>

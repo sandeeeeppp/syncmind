@@ -496,28 +496,30 @@ export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
                           {currentEpoch.receipt.verdict} ({currentEpoch.receipt.coverage_score}%)
                         </span>
                       </div>
-                      <table className="sm-table">
-                        <thead>
-                          <tr>
-                            <th>AC</th>
-                            <th>Requirement</th>
-                            <th>Status</th>
-                            <th>Confidence</th>
-                            <th>Evidence Refs</th>
-                          </tr>
-                        </thead>
-                        <tbody>
-                          {currentEpoch.receipt.ac_matrix.map((row) => (
-                            <tr key={row.ac_id}>
-                              <td><strong>{row.ac_id}</strong></td>
-                              <td>{row.requirement}</td>
-                              <td>{row.status}</td>
-                              <td>{Math.round(row.confidence * 100)}%</td>
-                              <td>{row.evidence_refs.join(', ') || '—'}</td>
+                      <div className="sm-table-wrap">
+                        <table className="sm-table">
+                          <thead>
+                            <tr>
+                              <th>AC</th>
+                              <th>Requirement</th>
+                              <th>Status</th>
+                              <th>Confidence</th>
+                              <th>Evidence Refs</th>
                             </tr>
-                          ))}
-                        </tbody>
-                      </table>
+                          </thead>
+                          <tbody>
+                            {currentEpoch.receipt.ac_matrix.map((row) => (
+                              <tr key={row.ac_id}>
+                                <td><strong>{row.ac_id}</strong></td>
+                                <td>{row.requirement}</td>
+                                <td>{row.status}</td>
+                                <td>{Math.round(row.confidence * 100)}%</td>
+                                <td>{row.evidence_refs.join(', ') || '—'}</td>
+                              </tr>
+                            ))}
+                          </tbody>
+                        </table>
+                      </div>
                     </div>
                   )}
 
