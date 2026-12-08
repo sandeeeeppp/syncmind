@@ -1,5 +1,5 @@
 import { isLeaseExpired } from './lease';
-import { jaccardSimilarity, tokenizeText } from './memory';
+import { detectPolarityConflict, jaccardSimilarity, tokenizeText } from './memory';
 import { redactDeep } from './redactor';
 import { compareClocks } from './vector-clock';
 import type {
@@ -96,11 +96,21 @@ export function evaluateConfidenceReceipt(
       : [{ id: 'AC-1', text: state.issue_summary || `Verify ${state.issue_key}`, required: true }];
 
   const evidenceByAc = new Map<string, EvidenceItem[]>();
-  for (const ev of sanitizedEvidence) {
-    const key = ev.ac_id.trim().toUpperCase();
-    const list = evidenceByAc.get(key) ?? [];
-    list.push(ev);
-    evidenceByAc.set(key, list);
+  for (const ev of Array.isArray(sanitizedEvidence) ? sanitizedEvidence : []) {
+    if (!ev || typeof ev !== 'object') continue;
+    const rawAcId = typeof ev.ac_id === 'string' ? ev.ac_id.trim().toUpperCase() : '';
+    if (!rawAcId) continue;
+    const normalizedEv: EvidenceItem = {
+      ...ev,
+      ac_id: rawAcId,
+      claim: typeof ev.claim === 'string' ? ev.claim : String(ev.claim ?? ''),
+      artifact_ref: typeof ev.artifact_ref === 'string' && ev.artifact_ref.trim()
+        ? ev.artifact_ref
+        : 'unreferenced-artifact'
+    };
+    const list = evidenceByAc.get(rawAcId) ?? [];
+    list.push(normalizedEv);
+    evidenceByAc.set(rawAcId, list);
   }
 
   const missingAcs: string[] = [];
@@ -125,8 +135,11 @@ export function evaluateConfidenceReceipt(
     const hasFail = matches.some((m) => m.test_result === 'FAIL');
     const hasPass = matches.some((m) => m.test_result === 'PASS' || !m.test_result);
     const avgConfidence =
-      matches.reduce((sum, m) => sum + Math.max(0, Math.min(1, m.confidence ?? 0.85)), 0) /
-      matches.length;
+      matches.reduce((sum, m) => {
+        const numeric = Number(m.confidence);
+        const safeConf = Number.isFinite(numeric) ? numeric : 0.85;
+        return sum + Math.max(0, Math.min(1, safeConf));
+      }, 0) / matches.length;
 
     if (hasFail && !hasPass) {
       failedAcs.push(ac.id);
@@ -252,6 +265,10 @@ export function detectNeighborCollisions(
     );
     for (const localAtom of localContracts) {
       for (const nAtom of neighborContracts) {
+        // Ignore issue-local loop resolution markers (e.g. symbol "loop.completed" scoped to each ticket's own issueKey)
+        if (/^loop\./i.test(localAtom.symbol.trim()) && /^loop\./i.test(nAtom.symbol.trim())) {
+          continue;
+        }
         const sameKey = localAtom.normalized_key === nAtom.normalized_key;
         const sameSymbol = localAtom.symbol.trim().toLowerCase() === nAtom.symbol.trim().toLowerCase();
         if (!sameKey && !sameSymbol) continue;
@@ -260,7 +277,8 @@ export function detectNeighborCollisions(
           localAtom.tokens.length > 0 ? localAtom.tokens : tokenizeText(localAtom.statement),
           nAtom.tokens.length > 0 ? nAtom.tokens : tokenizeText(nAtom.statement)
         );
-        if (sim < 0.45) {
+        const polarityConflict = detectPolarityConflict(localAtom.statement, nAtom.statement);
+        if (sim < 0.45 || polarityConflict.conflict) {
           pushUnique({
             id: `col_${neighbor.issue_key}_contract_${localAtom.symbol}`,
             neighbor_key: neighbor.issue_key,
@@ -271,7 +289,9 @@ export function detectNeighborCollisions(
             scope: `${localAtom.scope} vs ${nAtom.scope}`,
             local_statement: localAtom.statement,
             neighbor_statement: nAtom.statement,
-            summary: `Contract conflict on "${localAtom.symbol}" between ${localState.issue_key} and ${hop}-hop sibling ${neighbor.issue_key} (similarity=${sim.toFixed(2)}).`
+            summary: polarityConflict.conflict
+              ? `Polarity contract conflict on "${localAtom.symbol}" between ${localState.issue_key} and ${hop}-hop sibling ${neighbor.issue_key} (${polarityConflict.reason}).`
+              : `Contract conflict on "${localAtom.symbol}" between ${localState.issue_key} and ${hop}-hop sibling ${neighbor.issue_key} (similarity=${sim.toFixed(2)}).`
           });
         }
       }

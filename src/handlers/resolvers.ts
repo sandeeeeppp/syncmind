@@ -134,15 +134,26 @@ export function createUiResolver(
       String(req.payload?.issueKey ?? req.context?.extension?.issue?.key ?? '')
     );
     await atlassian.assertUserPermission({ issueKey }, ['BROWSE_PROJECTS', 'EDIT_ISSUES']);
-    const state = await repo.getOrCreateIssueState(issueKey);
-    if (!state.lease) {
+    const { state: saved, result: released } = await repo.updateIssueState<boolean>(
+      issueKey,
+      (state) => {
+        if (!state.lease) {
+          return { commit: false, result: false };
+        }
+        return {
+          commit: true,
+          nextState: {
+            ...state,
+            lease: null,
+            updated_at: new Date().toISOString()
+          },
+          result: true
+        };
+      }
+    );
+    if (!released) {
       return { issue_key: issueKey, released: false, message: 'No active lease.' };
     }
-    const saved = await repo.saveIssueState({
-      ...state,
-      lease: null,
-      updated_at: new Date().toISOString()
-    });
     return { issue_key: issueKey, released: true, state: saved };
   });
 
@@ -155,19 +166,30 @@ export function createUiResolver(
       { issueKey },
       previewOnly ? ['BROWSE_PROJECTS'] : ['BROWSE_PROJECTS', 'EDIT_ISSUES']
     );
-    const state = await repo.getOrCreateIssueState(issueKey);
-    const autopsy = buildReopenAutopsy(
-      state,
-      String(req.payload?.fromStatus ?? 'Done'),
-      String(req.payload?.toStatus ?? state.issue_status ?? 'Reopened')
-    );
     if (previewOnly) {
+      const state = await repo.getOrCreateIssueState(issueKey);
+      const autopsy = buildReopenAutopsy(
+        state,
+        String(req.payload?.fromStatus ?? 'Done'),
+        String(req.payload?.toStatus ?? state.issue_status ?? 'Reopened')
+      );
       return { issue_key: issueKey, autopsy, state, preview: true };
     }
-    const saved = await repo.saveIssueState({
-      ...state,
-      reopen_autopsies: [...state.reopen_autopsies, autopsy],
-      updated_at: new Date().toISOString()
+    const { state: saved, result: autopsy } = await repo.updateIssueState(issueKey, (state) => {
+      const nextAutopsy = buildReopenAutopsy(
+        state,
+        String(req.payload?.fromStatus ?? 'Done'),
+        String(req.payload?.toStatus ?? state.issue_status ?? 'Reopened')
+      );
+      return {
+        commit: true,
+        nextState: {
+          ...state,
+          reopen_autopsies: [...state.reopen_autopsies, nextAutopsy],
+          updated_at: new Date().toISOString()
+        },
+        result: nextAutopsy
+      };
     });
     return { issue_key: issueKey, autopsy, state: saved, preview: false };
   });

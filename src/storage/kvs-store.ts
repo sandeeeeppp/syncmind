@@ -1,7 +1,9 @@
+import crypto from 'node:crypto';
 import {
   createInitialClock,
   evaluateLeaseAcquisition,
   isLeaseExpired,
+  maskLeaseToken,
   redactDeep,
   type AgentPassport,
   type ConfluenceSpecMeta,
@@ -25,6 +27,14 @@ import {
 export const MAX_KVS_VALUE_BYTES = 240 * 1024; // 240 KiB hard ceiling per Forge KVS key
 export const SOFT_KVS_VALUE_BYTES = 220 * 1024; // 220 KiB safety threshold
 export const MAX_KVS_TRANSACT_OPS = 25; // Forge KVS transact() hard cap per batch
+export const DEFAULT_OCC_MAX_RETRIES = 6;
+
+export class OptimisticLockError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'OptimisticLockError';
+  }
+}
 
 export function chunkItems<T>(items: T[], chunkSize: number = MAX_KVS_TRANSACT_OPS): T[][] {
   const size = Math.max(1, Math.floor(chunkSize));
@@ -41,6 +51,11 @@ export interface KeyValueStore {
   delete(key: string): Promise<void>;
   queryBeginsWith<T>(prefix: string, limit?: number): Promise<Array<{ key: string; value: T }>>;
   transactSetMany(items: Array<{ key: string; value: unknown }>): Promise<void>;
+  transactCompareAndSet?(
+    primaryKey: string,
+    expectedRevision: number,
+    items: Array<{ key: string; value: unknown }>
+  ): Promise<void>;
 }
 
 /**
@@ -149,6 +164,30 @@ export class MemoryKvsStore implements KeyValueStore {
     }
   }
 
+  async transactCompareAndSet(
+    primaryKey: string,
+    expectedRevision: number,
+    items: Array<{ key: string; value: unknown }>
+  ): Promise<void> {
+    // Synchronous check + serialization before mutating map guarantees atomicity across concurrent coroutines
+    const existingRaw = this.map.get(primaryKey);
+    const currentRev = existingRaw
+      ? Number((JSON.parse(existingRaw) as { revision?: number }).revision ?? 0)
+      : 0;
+    if (currentRev !== expectedRevision) {
+      throw new OptimisticLockError(
+        `Optimistic lock collision on "${primaryKey}" (expected revision ${expectedRevision}, actual ${currentRev}).`
+      );
+    }
+    const serializedPairs: Array<[string, string]> = items.map((item) => [
+      item.key,
+      assertWithinKvsBudget(item.key, item.value)
+    ]);
+    for (const [k, s] of serializedPairs) {
+      this.map.set(k, s);
+    }
+  }
+
   snapshotKeys(): string[] {
     return Array.from(this.map.keys()).sort();
   }
@@ -157,6 +196,10 @@ export class MemoryKvsStore implements KeyValueStore {
     const raw = this.map.get(key);
     return raw ? Buffer.byteLength(raw, 'utf8') : 0;
   }
+}
+
+export function jsonByteSize(value: unknown): number {
+  return Buffer.byteLength(JSON.stringify(value), 'utf8');
 }
 
 export function assertWithinKvsBudget(key: string, value: unknown): string {
@@ -168,6 +211,171 @@ export function assertWithinKvsBudget(key: string, value: unknown): string {
     );
   }
   return json;
+}
+
+function packArchivalChunks(
+  projectKey: string,
+  issueKey: string,
+  atomsToOffload: MemoryAtom[],
+  baseArchivalCount: number
+): Array<{ key: string; value: MemoryAtom[] }> {
+  if (atomsToOffload.length === 0) return [];
+  const chunks: Array<{ key: string; value: MemoryAtom[] }> = [];
+  let current: MemoryAtom[] = [];
+  let currentBytes = 2; // '[]'
+  let offset = 0;
+
+  for (const rawAtom of atomsToOffload) {
+    let atom: MemoryAtom = { ...rawAtom };
+    let atomBytes = jsonByteSize(atom);
+    if (atomBytes > SOFT_KVS_VALUE_BYTES - 256) {
+      atom = {
+        ...atom,
+        tokens: [],
+        statement: atom.statement.slice(0, 4096),
+        failure_reason: atom.failure_reason?.slice(0, 2048)
+      };
+      atomBytes = jsonByteSize(atom);
+    }
+    if (current.length > 0 && currentBytes + atomBytes + 1 > SOFT_KVS_VALUE_BYTES) {
+      offset += current.length;
+      chunks.push({
+        key: issueArchivalChunkKey(projectKey, issueKey, baseArchivalCount + offset),
+        value: current
+      });
+      current = [];
+      currentBytes = 2;
+      if (chunks.length >= 20) break;
+    }
+    current.push(atom);
+    currentBytes += atomBytes + 1;
+  }
+
+  if (current.length > 0 && chunks.length < 20) {
+    offset += current.length;
+    chunks.push({
+      key: issueArchivalChunkKey(projectKey, issueKey, baseArchivalCount + offset),
+      value: current
+    });
+  }
+
+  return chunks;
+}
+
+function enforceIssueStateBudget(
+  state: IssueMemoryState,
+  projectKey: string,
+  issueKey: string
+): Array<{ key: string; value: unknown }> {
+  if (jsonByteSize(state) <= SOFT_KVS_VALUE_BYTES) {
+    return [];
+  }
+
+  const offloadedPool: MemoryAtom[] = [];
+  const initialArchivalCount = state.archival_count ?? 0;
+
+  // Stage 1: Offload SUPERSEDED and INVALIDATED atoms
+  const keptStage1: MemoryAtom[] = [];
+  for (const atom of state.atoms) {
+    if (atom.status === 'SUPERSEDED' || atom.status === 'INVALIDATED') {
+      offloadedPool.push(atom);
+      state.archival_count = (state.archival_count ?? 0) + 1;
+    } else {
+      keptStage1.push(atom);
+    }
+  }
+  state.atoms = keptStage1;
+
+  // Stage 2: Compact bounded history buffers
+  if (jsonByteSize(state) > SOFT_KVS_VALUE_BYTES) {
+    state.processed_event_hashes = state.processed_event_hashes.slice(-32);
+    state.shadow_verdicts = state.shadow_verdicts.slice(-10);
+    state.reopen_autopsies = state.reopen_autopsies.slice(-8);
+
+    // Drop resolved drift flags first, keeping unresolved ones
+    const unresolvedFlags = state.drift_flags.filter((f) => !f.resolved);
+    const resolvedFlags = state.drift_flags.filter((f) => f.resolved);
+    if (resolvedFlags.length > 8) {
+      state.drift_flags = [...unresolvedFlags, ...resolvedFlags.slice(-8)];
+    }
+    if (jsonByteSize(state) > SOFT_KVS_VALUE_BYTES && state.drift_flags.length > 16) {
+      state.drift_flags = state.drift_flags.slice(-16);
+    }
+
+    // Compact checkpoints progressively (reconciliations -> summaries -> count)
+    if (jsonByteSize(state) > SOFT_KVS_VALUE_BYTES) {
+      state.checkpoints = state.checkpoints.slice(-25).map((cp, idx, arr) => ({
+        ...cp,
+        reconciliations: idx >= arr.length - 5 ? cp.reconciliations.slice(-12) : [],
+        summary: cp.summary.slice(0, 1000),
+        files_touched: cp.files_touched.slice(0, 20)
+      }));
+    }
+    for (const keepCount of [10, 5, 2, 1]) {
+      if (jsonByteSize(state) <= SOFT_KVS_VALUE_BYTES) break;
+      state.checkpoints = state.checkpoints.slice(-keepCount);
+    }
+  }
+
+  // Stage 3: Prune oldest active ARCHIVAL atoms (NEVER touch DO_NOT_RETRY)
+  while (jsonByteSize(state) > SOFT_KVS_VALUE_BYTES) {
+    const idx = state.atoms.findIndex(
+      (a) => a.status !== 'DO_NOT_RETRY' && a.tier !== 'CORE'
+    );
+    if (idx === -1) break;
+    const [removed] = state.atoms.splice(idx, 1);
+    offloadedPool.push(removed);
+    state.archival_count = (state.archival_count ?? 0) + 1;
+  }
+
+  // Stage 4: Trim excess neighbors & redundant evidence (keep newest per ac_id)
+  if (jsonByteSize(state) > SOFT_KVS_VALUE_BYTES) {
+    state.neighbors = [
+      ...state.neighbors.filter((n) => n.hop === 1).slice(0, 8),
+      ...state.neighbors.filter((n) => n.hop === 2).slice(0, 4)
+    ];
+    if (state.evidence.length > 12) {
+      const latestByAc = new Map<string, (typeof state.evidence)[number]>();
+      for (const ev of state.evidence) {
+        latestByAc.set(ev.ac_id.toUpperCase(), ev);
+      }
+      state.evidence = Array.from(latestByAc.values());
+    }
+  }
+
+  // Stage 5: Prune oldest non-DO_NOT_RETRY CORE atoms if still over soft budget (NEVER touch DO_NOT_RETRY)
+  while (jsonByteSize(state) > SOFT_KVS_VALUE_BYTES) {
+    const idx = state.atoms.findIndex((a) => a.status !== 'DO_NOT_RETRY');
+    if (idx === -1) break;
+    const [removed] = state.atoms.splice(idx, 1);
+    offloadedPool.push(removed);
+    state.archival_count = (state.archival_count ?? 0) + 1;
+  }
+
+  // Stage 6: Compact redundant precomputed token arrays & secondary receipts (preserves ALL DO_NOT_RETRY!)
+  if (jsonByteSize(state) > SOFT_KVS_VALUE_BYTES) {
+    state.atoms = state.atoms.map((a) => ({ ...a, tokens: [] }));
+    state.shadow_verdicts = state.shadow_verdicts.slice(-2);
+    state.reopen_autopsies = state.reopen_autopsies.slice(-2);
+    state.checkpoints = state.checkpoints.slice(-1);
+    state.drift_flags = state.drift_flags.slice(-6);
+  }
+
+  // Stage 7: Only if DO_NOT_RETRY entries alone still exceed budget, compact oversized fields first, then oldest
+  if (jsonByteSize(state) > SOFT_KVS_VALUE_BYTES) {
+    state.atoms = state.atoms.map((a) => ({
+      ...a,
+      tokens: [],
+      statement: a.statement.slice(0, 1024),
+      failure_reason: a.failure_reason?.slice(0, 1024)
+    }));
+  }
+  while (jsonByteSize(state) > MAX_KVS_VALUE_BYTES && state.atoms.length > 0) {
+    state.atoms.shift();
+    state.archival_count = (state.archival_count ?? 0) + 1;
+  }
+
+  return packArchivalChunks(projectKey, issueKey, offloadedPool, initialArchivalCount);
 }
 
 export function buildIssueIndexSummary(state: IssueMemoryState): IssueIndexSummary {
@@ -189,7 +397,7 @@ export function buildIssueIndexSummary(state: IssueMemoryState): IssueIndexSumma
     last_verdict: state.last_receipt?.verdict ?? null,
     reopen_count: state.reopen_autopsies.length,
     neighbor_keys: state.neighbors.slice(0, 16).map((n) => n.key),
-    confluence_page_ids: state.confluence_adr_refs.map((c) => c.page_id),
+    confluence_page_ids: state.confluence_adr_refs.slice(0, 16).map((c) => c.page_id),
     updated_at: state.updated_at
   };
 }
@@ -204,6 +412,7 @@ export function createBlankIssueState(
   const projectKey = extractProjectKey(validKey);
   return {
     schema_version: 1,
+    revision: 0,
     project_key: projectKey,
     issue_key: validKey,
     issue_summary: issueSummary,
@@ -246,12 +455,31 @@ export class SyncMindRepository {
     return createBlankIssueState(issueKey, issueSummary, issueStatus);
   }
 
-  async saveIssueState(rawState: IssueMemoryState): Promise<IssueMemoryState> {
+  private async commitIssueState(
+    rawState: IssueMemoryState,
+    expectedRevision?: number
+  ): Promise<IssueMemoryState> {
     const projectKey = assertValidProjectKey(rawState.project_key);
     const issueKey = assertValidIssueKey(rawState.issue_key);
+    const stateKey = issueStateKey(projectKey, issueKey);
+    const writeId = crypto.randomBytes(8).toString('hex');
+
+    if (expectedRevision !== undefined && !this.store.transactCompareAndSet) {
+      const latest = await this.store.get<IssueMemoryState>(stateKey);
+      const actualRev = latest?.revision ?? 0;
+      if (latest && actualRev !== expectedRevision) {
+        throw new OptimisticLockError(
+          `Optimistic lock collision on "${issueKey}" (expected revision ${expectedRevision}, actual ${actualRev}).`
+        );
+      }
+    }
+
+    const baseRev = expectedRevision ?? rawState.revision ?? 0;
     const redacted = redactDeep(rawState);
     const state: IssueMemoryState = {
       ...redacted.value,
+      revision: baseRev + 1,
+      last_write_id: writeId,
       project_key: projectKey,
       issue_key: issueKey,
       redaction_stats: {
@@ -264,55 +492,90 @@ export class SyncMindRepository {
       }
     };
 
-    // Enforce < 240 KiB budget by offloading archival overflow if primary record approaches SOFT_KVS_VALUE_BYTES
-    const extraWrites: Array<{ key: string; value: unknown }> = [];
-    if (Buffer.byteLength(JSON.stringify(state), 'utf8') > SOFT_KVS_VALUE_BYTES) {
-      const offloaded: MemoryAtom[] = [];
-      const kept: MemoryAtom[] = [];
-      for (const atom of state.atoms) {
-        if (atom.status === 'SUPERSEDED' || atom.status === 'INVALIDATED') {
-          offloaded.push(atom);
-        } else {
-          kept.push(atom);
-        }
-      }
-      if (offloaded.length > 0) {
-        state.atoms = kept;
-        state.archival_count = (state.archival_count ?? 0) + offloaded.length;
-        const chunkKey = issueArchivalChunkKey(projectKey, issueKey, state.archival_count);
-        extraWrites.push({ key: chunkKey, value: offloaded.slice(-100) });
-      }
-      // Trim bounded history buffers if still over soft budget
-      if (Buffer.byteLength(JSON.stringify(state), 'utf8') > SOFT_KVS_VALUE_BYTES) {
-        state.processed_event_hashes = state.processed_event_hashes.slice(-32);
-        state.checkpoints = state.checkpoints.slice(-25);
-        state.shadow_verdicts = state.shadow_verdicts.slice(-15);
-        state.reopen_autopsies = state.reopen_autopsies.slice(-10);
-      }
-      // Last-resort archival trim while keeping CORE and DO_NOT_RETRY guardrails intact
-      while (
-        Buffer.byteLength(JSON.stringify(state), 'utf8') > SOFT_KVS_VALUE_BYTES &&
-        state.atoms.some((a) => a.status !== 'DO_NOT_RETRY' && a.tier !== 'CORE')
-      ) {
-        const idx = state.atoms.findIndex((a) => a.status !== 'DO_NOT_RETRY' && a.tier !== 'CORE');
-        if (idx === -1) break;
-        state.atoms.splice(idx, 1);
-        state.archival_count += 1;
-      }
+    const extraWrites = enforceIssueStateBudget(state, projectKey, issueKey);
+    const summary = buildIssueIndexSummary(state);
+    const items: Array<{ key: string; value: unknown }> = [
+      ...extraWrites,
+      { key: stateKey, value: state },
+      { key: issueIndexKey(projectKey, issueKey), value: summary }
+    ];
+
+    if (expectedRevision !== undefined && this.store.transactCompareAndSet) {
+      await this.store.transactCompareAndSet(stateKey, expectedRevision, items);
+      return state;
     }
 
-    const summary = buildIssueIndexSummary(state);
-    await this.store.transactSetMany([
-      ...extraWrites,
-      { key: issueStateKey(projectKey, issueKey), value: state },
-      { key: issueIndexKey(projectKey, issueKey), value: summary }
-    ]);
+    await this.store.transactSetMany(items);
+
+    // Post-write verification to detect concurrent write collisions on non-CAS stores
+    if (expectedRevision !== undefined) {
+      const verify = await this.store.get<IssueMemoryState>(stateKey);
+      if (verify && verify.last_write_id && verify.last_write_id !== writeId) {
+        throw new OptimisticLockError(
+          `Concurrent write collision detected after commit on "${issueKey}".`
+        );
+      }
+    }
 
     return state;
   }
 
+  async saveIssueState(rawState: IssueMemoryState): Promise<IssueMemoryState> {
+    return this.commitIssueState(rawState, undefined);
+  }
+
   /**
-   * Cooperative advisory lease via kvs.transact() + read-after-write verification.
+   * Optimistic concurrency read-modify-write helper with bounded retries on write collision.
+   */
+  async updateIssueState<T = void>(
+    issueKey: string,
+    mutator: (
+      current: IssueMemoryState,
+      meta: { isNew: boolean }
+    ) =>
+      | Promise<{ commit: false; result: T } | { commit: true; nextState: IssueMemoryState; result: T }>
+      | { commit: false; result: T }
+      | { commit: true; nextState: IssueMemoryState; result: T },
+    options: {
+      defaultSummary?: string;
+      defaultStatus?: string;
+      maxRetries?: number;
+    } = {}
+  ): Promise<{ state: IssueMemoryState; result: T; written: boolean; retries: number }> {
+    const validKey = assertValidIssueKey(issueKey);
+    const maxRetries = Math.max(0, Math.min(10, options.maxRetries ?? DEFAULT_OCC_MAX_RETRIES));
+
+    for (let attempt = 0; attempt <= maxRetries; attempt++) {
+      const existing = await this.getIssueState(validKey);
+      const expectedRevision = existing?.revision ?? 0;
+      const baseState = existing
+        ? (JSON.parse(JSON.stringify(existing)) as IssueMemoryState)
+        : createBlankIssueState(validKey, options.defaultSummary ?? '', options.defaultStatus ?? 'To Do');
+
+      const decision = await mutator(baseState, { isNew: !existing });
+      if (!decision.commit) {
+        return { state: baseState, result: decision.result, written: false, retries: attempt };
+      }
+
+      try {
+        const saved = await this.commitIssueState(decision.nextState, expectedRevision);
+        return { state: saved, result: decision.result, written: true, retries: attempt };
+      } catch (err) {
+        if (err instanceof OptimisticLockError && attempt < maxRetries) {
+          // Small jittered yield before retry on contention
+          const jitterMs = 2 + Math.floor(Math.random() * 8);
+          await new Promise((r) => setTimeout(r, jitterMs));
+          continue;
+        }
+        throw err;
+      }
+    }
+
+    throw new OptimisticLockError(`Exceeded max retries (${maxRetries}) updating "${validKey}".`);
+  }
+
+  /**
+   * Cooperative advisory lease via optimistic revision check + read-after-write verification.
    */
   async acquireCooperativeLease(
     issueKey: string,
@@ -323,52 +586,62 @@ export class SyncMindRepository {
   ): Promise<{ attempt: LeaseAttemptResult; state: IssueMemoryState }> {
     const validKey = assertValidIssueKey(issueKey);
     const projectKey = extractProjectKey(validKey);
-    const state = await this.getOrCreateIssueState(validKey);
 
-    const attempt = evaluateLeaseAcquisition(
-      state.lease,
+    const { state: saved, result: attempt } = await this.updateIssueState<LeaseAttemptResult>(
       validKey,
-      passport,
-      intent,
-      state.clock,
-      ttlSeconds,
-      nowIso
+      (state) => {
+        const evalAttempt = evaluateLeaseAcquisition(
+          state.lease,
+          validKey,
+          passport,
+          intent,
+          state.clock,
+          ttlSeconds,
+          nowIso
+        );
+        if (evalAttempt.status === 'CONFLICT') {
+          return { commit: false, result: evalAttempt };
+        }
+        return {
+          commit: true,
+          nextState: {
+            ...state,
+            lease: evalAttempt.lease,
+            updated_at: nowIso
+          },
+          result: evalAttempt
+        };
+      }
     );
 
     if (attempt.status === 'CONFLICT') {
-      return { attempt, state };
+      return { attempt, state: saved };
     }
 
-    const nextState: IssueMemoryState = {
-      ...state,
-      lease: attempt.lease,
-      updated_at: nowIso
-    };
-    const saved = await this.saveIssueState(nextState);
-
-    // Read-after-write check to detect concurrent lease acquisition race
+    // Read-after-write check to detect concurrent lease hijack in non-CAS stores
     const verify = await this.store.get<IssueMemoryState>(issueStateKey(projectKey, validKey));
     if (
-      !verify?.lease ||
-      verify.lease.token !== attempt.lease.token ||
-      verify.lease.holder.session_id !== passport.session_id
+      verify &&
+      (!verify.lease ||
+        verify.lease.token !== attempt.lease.token ||
+        verify.lease.holder.session_id !== passport.session_id)
     ) {
-      const winner = verify?.lease ?? attempt.lease;
+      const winner = verify.lease ?? attempt.lease;
       return {
         attempt: {
           status: 'CONFLICT',
-          lease: winner,
+          lease: maskLeaseToken(winner)!,
           conflict_holder: winner.holder,
           remaining_seconds: Math.max(
             0,
             Math.round((Date.parse(winner.expires_at) - Date.parse(nowIso)) / 1000)
           )
         },
-        state: verify ?? saved
+        state: verify
       };
     }
 
-    return { attempt, state: verify };
+    return { attempt, state: verify ?? saved };
   }
 
   async listProjectIssues(projectKey: string, limit = 100): Promise<IssueIndexSummary[]> {

@@ -1,0 +1,913 @@
+import { describe, expect, it } from 'vitest';
+import {
+  acquireLeaseAction,
+  checkpointAction,
+  InvalidPayloadError,
+  preflightAction,
+  resolveLoopAction,
+  submitEvidenceAction
+} from '../src/handlers/actions';
+import type {
+  AtlassianClient,
+  ConfluencePropertyReadResult,
+  ConfluenceSyncResult,
+  JiraHydrationResult
+} from '../src/integrations/atlassian';
+import {
+  compileRoleLens,
+  detectNeighborCollisions,
+  detectPolarityConflict,
+  evaluateLeaseAcquisition,
+  reconcileMemoryBatch,
+  retrieveWithBm25Rrf,
+  tokenizeText,
+  validateCooperativeLease,
+  type AgentPassport,
+  type IssueMemoryState,
+  type MemoryAtom
+} from '../src/kernel';
+import { SyncMindService } from '../src/service/syncmind-service';
+import {
+  createBlankIssueState,
+  MAX_KVS_VALUE_BYTES,
+  MemoryKvsStore,
+  OptimisticLockError,
+  SOFT_KVS_VALUE_BYTES,
+  SyncMindRepository,
+  type KeyValueStore
+} from '../src/storage/kvs-store';
+
+const PASSPORT_A: AgentPassport = {
+  client: 'cursor',
+  model: 'claude-3.7-sonnet',
+  session_id: 'sess-alpha'
+};
+
+const PASSPORT_B: AgentPassport = {
+  client: 'claude-code',
+  model: 'claude-opus-4',
+  session_id: 'sess-beta'
+};
+
+class AdversarialAtlassianClient implements AtlassianClient {
+  public acTexts = ['AC-1: Enforce strict lease checks', 'AC-2: Preserve DO_NOT_RETRY guardrails'];
+  public hydrateCalls = 0;
+
+  async assertUserPermission(): Promise<void> {}
+  async hasUserPermission(): Promise<boolean> {
+    return true;
+  }
+
+  async hydrateIssueGraph(issueKey: string): Promise<JiraHydrationResult> {
+    this.hydrateCalls += 1;
+    return {
+      issue_key: issueKey,
+      summary: 'Adversarial hardening ticket',
+      status: 'In Progress',
+      acceptance_criteria: this.acTexts.map((t, i) => ({
+        id: `AC-${i + 1}`,
+        text: t.replace(/^AC-\d+:\s*/i, ''),
+        required: true
+      })),
+      neighbors: [],
+      confluence_page_ids: [],
+      twg_used: false
+    };
+  }
+
+  async syncConfluenceSpecMetaProperty(meta: { page_id: string }): Promise<ConfluenceSyncResult> {
+    return { installed: false, degraded: true, page_id: meta.page_id };
+  }
+  async fetchConfluencePageSummary(pageId: string): Promise<ConfluenceSyncResult> {
+    return { installed: false, degraded: true, page_id: pageId };
+  }
+  async readConfluencePageProperty<T = unknown>(pageId: string): Promise<ConfluencePropertyReadResult<T>> {
+    return { installed: false, degraded: true, page_id: pageId };
+  }
+  async upsertConfluencePageProperty(pageId: string): Promise<ConfluenceSyncResult> {
+    return { installed: false, degraded: true, page_id: pageId };
+  }
+}
+
+describe('Adversarial 1: Polarity-blind merging & contradiction detection', () => {
+  it('flags CONFLICT on opposite-polarity statements on same (scope, symbol, kind) without overwriting or merging', () => {
+    const r1 = reconcileMemoryBatch(
+      [],
+      [
+        {
+          kind: 'DECISION',
+          symbol: 'redis.sessions',
+          scope: 'src/session.ts',
+          statement: 'Use Redis cluster for sessions'
+        }
+      ],
+      PASSPORT_A,
+      { J: 1, C: 0, A: 1 },
+      '2026-12-08T10:00:00.000Z',
+      'SYNC-1'
+    );
+    expect(r1.events[0].op).toBe('ADD');
+    const originalId = r1.atoms[0].id;
+
+    // Previously Jaccard stripped 'not' and scored >= 0.75 (UPDATE or NOOP!)
+    const r2 = reconcileMemoryBatch(
+      r1.atoms,
+      [
+        {
+          kind: 'DECISION',
+          symbol: 'redis.sessions',
+          scope: 'src/session.ts',
+          statement: 'Do NOT use Redis cluster for sessions'
+        }
+      ],
+      PASSPORT_B,
+      { J: 1, C: 0, A: 2 },
+      '2026-12-08T10:05:00.000Z',
+      'SYNC-1'
+    );
+
+    expect(r2.events).toHaveLength(1);
+    expect(r2.events[0].op).toBe('CONFLICT');
+    expect(r2.events[0].target_id).toBe(originalId);
+
+    // Original atom MUST remain ACTIVE and un-overwritten!
+    const orig = r2.atoms.find((a) => a.id === originalId)!;
+    expect(orig.status).toBe('ACTIVE');
+    expect(orig.invalid_at).toBeNull();
+    expect(r2.atoms.filter((a) => a.status === 'ACTIVE')).toHaveLength(2);
+    expect(r2.atoms.find((a) => a.conflicts_with_id === originalId)).toBeDefined();
+
+    // Explicit resolution via supersedes_id cleans up the conflict deterministically
+    const r3 = reconcileMemoryBatch(
+      r2.atoms,
+      [
+        {
+          kind: 'DECISION',
+          symbol: 'redis.sessions',
+          scope: 'src/session.ts',
+          statement: 'Do NOT use Redis cluster for sessions; use Postgres advisory store',
+          supersedes_id: originalId
+        }
+      ],
+      PASSPORT_B,
+      { J: 1, C: 0, A: 3 },
+      '2026-12-08T10:10:00.000Z',
+      'SYNC-1'
+    );
+    expect(r3.events[0].op).toBe('UPDATE');
+    expect(r3.atoms.find((a) => a.id === originalId)?.status).toBe('SUPERSEDED');
+  });
+
+  it('detects contractions, antonym directives, NEGATIVE_KNOWLEDGE conflicts, and sibling polarity divergence', () => {
+    expect(detectPolarityConflict('Use Redis cluster for sessions', "Don't use Redis cluster for sessions").conflict).toBe(true);
+    expect(detectPolarityConflict('Enable TLS verification for Redis', 'Disable TLS verification for Redis').conflict).toBe(true);
+    expect(detectPolarityConflict('Always require PKCE for OAuth', 'Never require PKCE for OAuth').conflict).toBe(true);
+    expect(detectPolarityConflict('Use synchronous commits on ledger', 'Use asynchronous commits on ledger').conflict).toBe(true);
+    expect(detectPolarityConflict('Do not use Redis cluster', 'Never use Redis cluster for sessions').conflict).toBe(false);
+    expect(detectPolarityConflict('Do not enable TLS verification', 'Disable TLS verification').conflict).toBe(false);
+    expect(detectPolarityConflict('Do not use synchronous commits', 'Use asynchronous commits').conflict).toBe(false);
+
+    // NEGATIVE_KNOWLEDGE must also flag CONFLICT rather than merging opposite polarity into failure_count
+    const neg1 = reconcileMemoryBatch(
+      [],
+      [
+        {
+          kind: 'NEGATIVE_KNOWLEDGE',
+          symbol: 'redis.scan',
+          scope: 'src/redis.ts',
+          statement: 'Do not run KEYS * on Redis cluster',
+          failure_reason: 'CROSSSLOT failure'
+        }
+      ],
+      PASSPORT_A,
+      { J: 1, C: 0, A: 1 }
+    );
+    const neg2 = reconcileMemoryBatch(
+      neg1.atoms,
+      [
+        {
+          kind: 'NEGATIVE_KNOWLEDGE',
+          symbol: 'redis.scan',
+          scope: 'src/redis.ts',
+          statement: 'Always run KEYS * on Redis cluster',
+          failure_reason: 'Contradictory'
+        }
+      ],
+      PASSPORT_B,
+      { J: 1, C: 0, A: 2 }
+    );
+    expect(neg2.events[0].op).toBe('CONFLICT');
+    expect(neg1.atoms[0].failure_count).toBe(1);
+
+    // Cannot silently overwrite DO_NOT_RETRY even via supersedes_id from non-negative atom
+    const overwriteAttempt = reconcileMemoryBatch(
+      neg1.atoms,
+      [
+        {
+          kind: 'CONTRACT',
+          symbol: 'redis.scan',
+          scope: 'src/redis.ts',
+          statement: 'Allow KEYS * on Redis cluster',
+          supersedes_id: neg1.atoms[0].id
+        }
+      ],
+      PASSPORT_B,
+      { J: 1, C: 0, A: 3 }
+    );
+    expect(overwriteAttempt.events[0].op).toBe('CONFLICT');
+    expect(overwriteAttempt.atoms.find((a) => a.id === neg1.atoms[0].id)?.status).toBe('DO_NOT_RETRY');
+
+    // Sibling collision detector catches high-Jaccard opposite polarity
+    const localState: IssueMemoryState = {
+      ...createBlankIssueState('SYNC-10'),
+      atoms: rAtom('SYNC-10', 'Use Redis cluster for sessions')
+    };
+    const siblingState: IssueMemoryState = {
+      ...createBlankIssueState('SYNC-11'),
+      atoms: rAtom('SYNC-11', 'Do NOT use Redis cluster for sessions')
+    };
+    const cols = detectNeighborCollisions(localState, [{ state: siblingState, hop: 1 }]);
+    expect(cols.some((c) => c.kind === 'CONTRACT_DIVERGENCE')).toBe(true);
+  });
+
+  it('raises HIGH drift flag in service.checkpoint when polarity conflict occurs', async () => {
+    const store = new MemoryKvsStore();
+    const repo = new SyncMindRepository(store);
+    const svc = new SyncMindService(repo, new AdversarialAtlassianClient());
+
+    const lease = await svc.acquireLease({ issueKey: 'SYNC-1', intent: 'Test conflict', passport: PASSPORT_A });
+    await svc.checkpoint({
+      issueKey: 'SYNC-1',
+      summary: 'Assert Redis cluster',
+      filesTouched: ['src/session.ts'],
+      nextStep: 'Verify',
+      leaseToken: lease.lease.token,
+      passport: PASSPORT_A,
+      atoms: [
+        { kind: 'CONTRACT', symbol: 'redis.sessions', scope: 'src/session.ts', statement: 'Use Redis cluster for sessions' }
+      ]
+    });
+
+    const cp2 = await svc.checkpoint({
+      issueKey: 'SYNC-1',
+      summary: 'Contradict Redis cluster',
+      filesTouched: ['src/session.ts'],
+      nextStep: 'Resolve',
+      leaseToken: lease.lease.token,
+      passport: PASSPORT_A,
+      atoms: [
+        { kind: 'CONTRACT', symbol: 'redis.sessions', scope: 'src/session.ts', statement: 'Do NOT use Redis cluster for sessions' }
+      ]
+    });
+
+    expect(cp2.status).toBe('CHECKPOINT_RECORDED');
+    if (cp2.status === 'CHECKPOINT_RECORDED') {
+      expect(cp2.reconciliations[0].op).toBe('CONFLICT');
+    }
+    const saved = await repo.getIssueState('SYNC-1');
+    expect(saved?.drift_flags.some((f) => f.severity === 'HIGH' && !f.resolved)).toBe(true);
+  });
+});
+
+function rAtom(issueKey: string, statement: string): MemoryAtom[] {
+  return reconcileMemoryBatch(
+    [],
+    [{ kind: 'CONTRACT', symbol: 'redis.sessions', scope: 'src/session.ts', statement }],
+    PASSPORT_A,
+    { J: 1, C: 0, A: 1 },
+    '2026-12-08T10:00:00.000Z',
+    issueKey
+  ).atoms;
+}
+
+describe('Adversarial 2: Strict lease-token validation & hijack prevention', () => {
+  it('blocks wrong-session token hijack, missing token, unleased writes, and expired lease tokens', async () => {
+    const store = new MemoryKvsStore();
+    const repo = new SyncMindRepository(store);
+    const svc = new SyncMindService(repo, new AdversarialAtlassianClient());
+
+    // 1. Unleased issue mutation is rejected
+    const unleased = await svc.checkpoint({
+      issueKey: 'SYNC-2',
+      summary: 'Bypass lease',
+      nextStep: 'Done',
+      passport: PASSPORT_A
+    });
+    expect(unleased.status).toBe('LEASE_CONFLICT');
+
+    // 2. Forged token on unleased issue is rejected
+    const forgedUnleased = await svc.checkpoint({
+      issueKey: 'SYNC-2',
+      summary: 'Forged token',
+      nextStep: 'Done',
+      leaseToken: 'lease_SYNC-2_fake',
+      passport: PASSPORT_A
+    });
+    expect(forgedUnleased.status).toBe('LEASE_CONFLICT');
+
+    // Acquire real lease for PASSPORT_A
+    const acquired = await svc.acquireLease({
+      issueKey: 'SYNC-2',
+      intent: 'Legit work',
+      ttlSeconds: 300,
+      passport: PASSPORT_A
+    });
+    expect(acquired.status).toBe('ACQUIRED');
+    const realToken = acquired.lease.token;
+
+    // 3. Preflight and rival acquireLease CONFLICT must NOT leak real lease.token
+    const pre = await svc.preflight({ issueKey: 'SYNC-2', hydrateRemote: false, passport: PASSPORT_B });
+    expect(pre.state.lease?.token).toBe('[REDACTED]');
+    expect(pre.compiled_lens.lease?.token).toBe('[REDACTED]');
+
+    const conflictAcquire = await svc.acquireLease({
+      issueKey: 'SYNC-2',
+      intent: 'Steal',
+      passport: PASSPORT_B
+    });
+    expect(conflictAcquire.status).toBe('CONFLICT');
+    expect(conflictAcquire.lease.token).toBe('[REDACTED]');
+
+    // 4. Wrong session presenting stolen realToken MUST be rejected!
+    const hijackCp = await svc.checkpoint({
+      issueKey: 'SYNC-2',
+      summary: 'Hijack attempt',
+      nextStep: 'Hijacked',
+      leaseToken: realToken,
+      passport: PASSPORT_B
+    });
+    expect(hijackCp.status).toBe('LEASE_CONFLICT');
+
+    const hijackEv = await svc.submitEvidence({
+      issueKey: 'SYNC-2',
+      evidence: [{ ac_id: 'AC-1', claim: 'Hijacked', artifact_ref: 'x' }],
+      leaseToken: realToken,
+      passport: PASSPORT_B
+    });
+    expect(hijackEv.status).toBe('LEASE_CONFLICT');
+
+    const hijackResolve = await svc.resolveLoop({
+      issueKey: 'SYNC-2',
+      resolutionSummary: 'Hijacked close',
+      leaseToken: realToken,
+      passport: PASSPORT_B
+    });
+    expect(hijackResolve.status).toBe('LEASE_CONFLICT');
+
+    // 5. Same session omitting leaseToken MUST also be rejected!
+    const omittedToken = await svc.checkpoint({
+      issueKey: 'SYNC-2',
+      summary: 'Missing token',
+      nextStep: 'Oops',
+      passport: PASSPORT_A
+    });
+    expect(omittedToken.status).toBe('LEASE_CONFLICT');
+
+    // 6. Expired lease (with OR without token) MUST be rejected by validateCooperativeLease & service
+    const t0 = '2026-12-08T10:00:00.000Z';
+    const expRes = evaluateLeaseAcquisition(null, 'SYNC-2', PASSPORT_A, 'Work', { J: 1, C: 0, A: 0 }, 30, t0);
+    const tAfterExpiry = '2026-12-08T10:01:00.000Z';
+    expect(validateCooperativeLease(expRes.lease, PASSPORT_A, expRes.lease.token, tAfterExpiry).valid).toBe(false);
+    expect(validateCooperativeLease(expRes.lease, PASSPORT_A, undefined, tAfterExpiry).valid).toBe(false);
+
+    // Expire stored lease directly and verify checkpoint rejects it
+    const state = (await repo.getIssueState('SYNC-2'))!;
+    await repo.saveIssueState({
+      ...state,
+      lease: { ...state.lease!, expires_at: '2020-01-01T00:00:00.000Z' }
+    });
+    const expiredCp = await svc.checkpoint({
+      issueKey: 'SYNC-2',
+      summary: 'Post-expiry checkpoint',
+      nextStep: 'Fail',
+      leaseToken: realToken,
+      passport: PASSPORT_A
+    });
+    expect(expiredCp.status).toBe('LEASE_CONFLICT');
+  });
+});
+
+describe('Adversarial 3: Malformed / partially stringified JSON payloads from sloppy MCP clients', () => {
+  it('recovers sloppy double-stringified, fenced, trailing-comma, single-object, and string-boolean MCP payloads cleanly', async () => {
+    const store = new MemoryKvsStore();
+    const repo = new SyncMindRepository(store);
+    const client = new AdversarialAtlassianClient();
+    const svc = new SyncMindService(repo, client);
+
+    const lease = await acquireLeaseAction(
+      { issueKey: 'SYNC-3', intent: 'Sloppy MCP test', ttlSeconds: '900', client: 'cursor', model: 'm', sessionId: 's-sloppy' },
+      {},
+      svc
+    );
+    const token = lease.lease.token;
+
+    // Double-stringified atomsJson + markdown code fence + trailing comma in filesTouchedJson + string clock
+    const doubleAtoms = JSON.stringify(
+      JSON.stringify([
+        {
+          kind: 'CONTRACT',
+          symbol: 'auth.pkce',
+          scope: 'src/oauth.ts',
+          statement: 'Require S256 PKCE on all authorization code exchanges'
+        }
+      ])
+    );
+
+    const cp1 = await checkpointAction(
+      {
+        issueKey: 'SYNC-3',
+        summary: 'Sloppy double-encoded checkpoint',
+        nextStep: 'Submit evidence',
+        filesTouchedJson: '```json\n["src/oauth.ts", "src/callback.ts",]\n```',
+        atomsJson: doubleAtoms,
+        observedClockJson: '{"J":"1","C":0}',
+        leaseToken: token,
+        client: 'cursor',
+        model: 'm',
+        sessionId: 's-sloppy'
+      },
+      {},
+      svc
+    );
+    expect(cp1.status).toBe('CHECKPOINT_RECORDED');
+
+    // Single object in atomsJson + array containing stringified element in atoms + comma-separated files
+    const cp2 = await checkpointAction(
+      {
+        issueKey: 'SYNC-3',
+        summary: 'Single object + mixed stringified elements',
+        nextStep: 'Evidence next',
+        filesTouched: 'src/oauth.ts, tests/oauth.test.ts',
+        atoms: [
+          JSON.stringify({
+            kind: 'NEGATIVE_KNOWLEDGE',
+            symbol: 'auth.plain',
+            scope: 'src/oauth.ts',
+            statement: 'Do not accept plain code_challenge_method',
+            failure_reason: 'Downgrade risk'
+          })
+        ],
+        leaseToken: token,
+        client: 'cursor',
+        model: 'm',
+        sessionId: 's-sloppy'
+      },
+      {},
+      svc
+    );
+    expect(cp2.status).toBe('CHECKPOINT_RECORDED');
+
+    // Single object evidence + string confidence + hydrateRemote="false"
+    const ev = await submitEvidenceAction(
+      {
+        issueKey: 'SYNC-3',
+        evidenceJson: JSON.stringify({
+          ac_id: 'ac-1',
+          claim: 'PKCE verified',
+          artifact_ref: 'tests/oauth.test.ts#L10',
+          test_result: 'pass',
+          confidence: '0.94'
+        }),
+        leaseToken: token,
+        client: 'cursor',
+        model: 'm',
+        sessionId: 's-sloppy'
+      },
+      {},
+      svc
+    );
+    expect(ev.status).toBe('EVIDENCE_RECORDED');
+
+    // String boolean releaseLease="false" must NOT release lease!
+    const resKeep = await resolveLoopAction(
+      {
+        issueKey: 'SYNC-3',
+        resolutionSummary: 'Partial handoff keep lease',
+        outcome: 'HANDOFF',
+        releaseLease: 'false',
+        leaseToken: token,
+        client: 'cursor',
+        model: 'm',
+        sessionId: 's-sloppy'
+      },
+      {},
+      svc
+    );
+    expect(resKeep.status).toBe('LOOP_RESOLVED');
+    if (resKeep.status === 'LOOP_RESOLVED') {
+      expect(resKeep.lease_released).toBe(false);
+    }
+    expect((await repo.getIssueState('SYNC-3'))?.lease?.token).toBe(token);
+
+    // hydrateRemote="false" skips network hydration
+    const callsBefore = client.hydrateCalls;
+    await preflightAction({ issueKey: 'SYNC-3', hydrateRemote: 'false' }, {}, svc);
+    expect(client.hydrateCalls).toBe(callsBefore);
+  });
+
+  it('rejects genuinely corrupt unparseable JSON cleanly with InvalidPayloadError without crashing or mutating KVS', async () => {
+    const store = new MemoryKvsStore();
+    const repo = new SyncMindRepository(store);
+    const svc = new SyncMindService(repo, new AdversarialAtlassianClient());
+
+    const lease = await acquireLeaseAction(
+      { issueKey: 'SYNC-4', intent: 'Corrupt payload guard', client: 'cursor', model: 'm', sessionId: 's-4' },
+      {},
+      svc
+    );
+
+    await expect(
+      checkpointAction(
+        {
+          issueKey: 'SYNC-4',
+          summary: 'Corrupt atoms',
+          nextStep: 'Fail cleanly',
+          atomsJson: '[{"kind":"CONTRACT", truncated',
+          leaseToken: lease.lease.token,
+          client: 'cursor',
+          model: 'm',
+          sessionId: 's-4'
+        },
+        {},
+        svc
+      )
+    ).rejects.toBeInstanceOf(InvalidPayloadError);
+
+    await expect(
+      submitEvidenceAction(
+        {
+          issueKey: 'SYNC-4',
+          evidenceJson: '{not valid json',
+          leaseToken: lease.lease.token,
+          client: 'cursor',
+          model: 'm',
+          sessionId: 's-4'
+        },
+        {},
+        svc
+      )
+    ).rejects.toBeInstanceOf(InvalidPayloadError);
+
+    await expect(
+      checkpointAction(
+        {
+          issueKey: 'SYNC-4',
+          summary: 'Bad clock',
+          nextStep: 'Fail cleanly',
+          observedClockJson: '{"J":"NaN-text"}',
+          leaseToken: lease.lease.token,
+          client: 'cursor',
+          model: 'm',
+          sessionId: 's-4'
+        },
+        {},
+        svc
+      )
+    ).rejects.toBeInstanceOf(InvalidPayloadError);
+
+    // State clock.A must still be 0 (no partial/corrupt mutation!)
+    expect((await repo.getIssueState('SYNC-4'))?.clock.A).toBe(0);
+  });
+});
+
+describe('Adversarial 4: Strict Tier-1 priority packing & budget compaction', () => {
+  it('strictly packs Tier 1 DO_NOT_RETRY -> Tier 2 filesTouched -> Tier 3 open loops/decisions -> Tier 4 archival within tokenBudget', () => {
+    const baseState = createBlankIssueState('SYNC-5', 'Tight compaction test');
+    baseState.checkpoints = [
+      {
+        checkpoint_id: 'cp_SYNC-5_a1',
+        summary: 'Working on src/auth/refresh.ts',
+        files_touched: ['src/auth/refresh.ts'],
+        next_step: 'Add reuse family revocation',
+        passport: PASSPORT_A,
+        clock: { J: 1, C: 0, A: 1 },
+        reconciliations: [],
+        created_at: '2026-12-08T10:00:00.000Z'
+      }
+    ];
+
+    const atoms: MemoryAtom[] = [];
+    // 2 Tier-1 DO_NOT_RETRY entries (intentionally unrelated to query!)
+    atoms.push({
+      id: 'dnr_1',
+      kind: 'NEGATIVE_KNOWLEDGE',
+      symbol: 'legacy.cron',
+      scope: 'src/cron.ts',
+      normalized_key: 'legacy.cron::src/cron.ts',
+      statement: 'Do not run unindexed full table scan on cron worker',
+      tokens: tokenizeText('legacy cron unindexed full table scan'),
+      valid_at: '2026-12-08T09:00:00.000Z',
+      invalid_at: null,
+      ingested_at: '2026-12-08T09:00:00.000Z',
+      status: 'DO_NOT_RETRY',
+      tier: 'CORE',
+      passport: PASSPORT_A,
+      clock: { J: 1, C: 0, A: 1 },
+      failure_reason: 'OOM crash on worker',
+      failure_count: 2,
+      hop_distance: 0
+    });
+    // 1 Tier-2 active contract matching filesTouched ('src/auth/refresh.ts')
+    atoms.push({
+      id: 't2_contract',
+      kind: 'CONTRACT',
+      symbol: 'auth.refresh.rotate',
+      scope: 'src/auth/refresh.ts',
+      normalized_key: 'auth.refresh.rotate::src/auth/refresh.ts',
+      statement: 'Rotate refresh token atomically on every exchange',
+      tokens: tokenizeText('rotate refresh token atomically exchange'),
+      valid_at: '2026-12-08T09:10:00.000Z',
+      invalid_at: null,
+      ingested_at: '2026-12-08T09:10:00.000Z',
+      status: 'ACTIVE',
+      tier: 'CORE',
+      passport: PASSPORT_A,
+      clock: { J: 1, C: 0, A: 1 },
+      hop_distance: 0
+    });
+    // 1 Tier-3 active decision (different file)
+    atoms.push({
+      id: 't3_decision',
+      kind: 'DECISION',
+      symbol: 'metrics.prefix',
+      scope: 'src/metrics.ts',
+      normalized_key: 'metrics.prefix::src/metrics.ts',
+      statement: 'Emit auth metrics under syncmind.auth namespace',
+      tokens: tokenizeText('emit auth metrics namespace'),
+      valid_at: '2026-12-08T09:20:00.000Z',
+      invalid_at: null,
+      ingested_at: '2026-12-08T09:20:00.000Z',
+      status: 'ACTIVE',
+      tier: 'CORE',
+      passport: PASSPORT_A,
+      clock: { J: 1, C: 0, A: 1 },
+      hop_distance: 0
+    });
+    // 15 Tier-4 archival atoms heavily matching the query keywords!
+    for (let i = 0; i < 15; i++) {
+      atoms.push({
+        id: `t4_arch_${i}`,
+        kind: 'CONTEXT_FACT',
+        symbol: `arch.${i}`,
+        scope: `src/other/file${i}.ts`,
+        normalized_key: `arch.${i}::src/other/file${i}.ts`,
+        statement: `Archival OAuth refresh rotation telemetry note ${i} with detailed trace context`,
+        tokens: tokenizeText('archival oauth refresh rotation telemetry note detailed trace context'),
+        valid_at: '2026-12-08T09:30:00.000Z',
+        invalid_at: null,
+        ingested_at: '2026-12-08T09:30:00.000Z',
+        status: 'ACTIVE',
+        tier: 'ARCHIVAL',
+        passport: PASSPORT_A,
+        clock: { J: 1, C: 0, A: 1 },
+        hop_distance: 0
+      });
+    }
+    baseState.atoms = atoms;
+
+    // 1. Retrieval check with tight budget
+    const ret = retrieveWithBm25Rrf(atoms, {
+      query: 'oauth refresh rotation telemetry',
+      tokenBudget: 75,
+      filesTouched: ['src/auth/refresh.ts']
+    });
+    expect(ret.used_tokens).toBeLessThanOrEqual(75);
+    expect(ret.selected[0].atom.id).toBe('dnr_1');
+    expect(ret.selected.some((r) => r.atom.id === 't2_contract')).toBe(true);
+    expect(ret.selected.filter((r) => r.priority_tier === 4).length).toBeLessThan(15);
+
+    // 2. Full lens check with tight 260-token budget
+    const lens = compileRoleLens(baseState, {
+      role: 'implementer',
+      format: 'json',
+      query: 'oauth refresh rotation telemetry',
+      tokenBudget: 260,
+      filesTouched: ['src/auth/refresh.ts']
+    });
+    expect(lens.estimated_tokens).toBeLessThanOrEqual(260);
+    const guardrails = lens.sections.do_not_retry_guardrails as Array<{ symbol: string }>;
+    expect(guardrails).toHaveLength(1);
+    expect(guardrails[0].symbol).toBe('legacy.cron');
+    const contracts = lens.sections.active_contracts as Array<{ id: string }>;
+    expect(contracts.some((c) => c.id === 't2_contract')).toBe(true);
+
+    // 3. Pathologically tiny budget (15 tokens) cannot fit even 1 entry -> drops cleanly instead of blowing budget
+    const tinyLens = compileRoleLens(baseState, {
+      role: 'implementer',
+      format: 'json',
+      tokenBudget: 15
+    });
+    expect(tinyLens.estimated_tokens).toBeLessThanOrEqual(15);
+  });
+});
+
+describe('Adversarial 5: Near-240 KiB payload overflow trimming without losing DO_NOT_RETRY', () => {
+  it('prunes bloated checkpoints, evidence, archival/core history safely below 240 KiB while preserving all active DO_NOT_RETRY entries', async () => {
+    const store = new MemoryKvsStore();
+    const repo = new SyncMindRepository(store);
+    const state = createBlankIssueState('SYNC-6', 'Massive payload stress test');
+
+    // Add 5 critical DO_NOT_RETRY guardrails
+    for (let i = 0; i < 5; i++) {
+      state.atoms.push({
+        id: `dnr_keep_${i}`,
+        kind: 'NEGATIVE_KNOWLEDGE',
+        symbol: `critical.deadend.${i}`,
+        scope: `src/critical${i}.ts`,
+        normalized_key: `critical.deadend.${i}::src/critical${i}.ts`,
+        statement: `DO NOT RETRY critical path ${i}`,
+        tokens: tokenizeText(`critical deadend ${i}`),
+        valid_at: '2026-12-08T10:00:00.000Z',
+        invalid_at: null,
+        ingested_at: '2026-12-08T10:00:00.000Z',
+        status: 'DO_NOT_RETRY',
+        tier: 'CORE',
+        passport: PASSPORT_A,
+        clock: { J: 1, C: 0, A: 1 },
+        failure_reason: `Fatal guard ${i}`,
+        failure_count: 3
+      });
+    }
+
+    // Add 350 huge ARCHIVAL + CORE + SUPERSEDED atoms (~280+ KiB)
+    for (let i = 0; i < 350; i++) {
+      state.atoms.push({
+        id: `bloat_${i}`,
+        kind: i % 3 === 0 ? 'DECISION' : 'CONTEXT_FACT',
+        symbol: `bloat.sym.${i}`,
+        scope: `src/bloat${i}.ts`,
+        normalized_key: `bloat.sym.${i}::src/bloat${i}.ts`,
+        statement: `Bloated observation ${i} ` + 'A'.repeat(650),
+        tokens: [`tok_${i}`, 'bloated', 'observation'],
+        valid_at: '2026-12-08T09:00:00.000Z',
+        invalid_at: i % 2 === 0 ? '2026-12-08T09:30:00.000Z' : null,
+        ingested_at: '2026-12-08T09:00:00.000Z',
+        status: i % 2 === 0 ? 'SUPERSEDED' : 'ACTIVE',
+        tier: i % 3 === 0 ? 'CORE' : 'ARCHIVAL',
+        passport: PASSPORT_A,
+        clock: { J: 1, C: 0, A: i }
+      });
+    }
+
+    // Add 40 bloated checkpoints (~60 KiB) + 30 bloated evidence items
+    for (let i = 0; i < 40; i++) {
+      state.checkpoints.push({
+        checkpoint_id: `cp_SYNC-6_a${i}`,
+        summary: `Huge checkpoint ${i} ` + 'B'.repeat(1200),
+        files_touched: [`src/file${i}.ts`],
+        next_step: 'Keep going',
+        passport: PASSPORT_A,
+        clock: { J: 1, C: 0, A: i },
+        reconciliations: [],
+        created_at: '2026-12-08T09:00:00.000Z'
+      });
+    }
+    for (let i = 0; i < 30; i++) {
+      state.evidence.push({
+        ac_id: `AC-${(i % 3) + 1}`,
+        claim: `Claim ${i} ` + 'C'.repeat(400),
+        artifact_ref: `ci/run-${i}`,
+        test_result: 'PASS',
+        confidence: 0.9
+      });
+    }
+
+    const rawBytes = Buffer.byteLength(JSON.stringify(state), 'utf8');
+    expect(rawBytes).toBeGreaterThan(MAX_KVS_VALUE_BYTES);
+
+    const saved = await repo.saveIssueState(state);
+    const savedBytes = store.byteSizeOf('sm:issue:SYNC:SYNC-6');
+    expect(savedBytes).toBeLessThanOrEqual(SOFT_KVS_VALUE_BYTES);
+    expect(savedBytes).toBeLessThanOrEqual(MAX_KVS_VALUE_BYTES);
+
+    // Every single archival chunk must also respect 240 KiB
+    for (const k of store.snapshotKeys()) {
+      expect(store.byteSizeOf(k)).toBeLessThanOrEqual(MAX_KVS_VALUE_BYTES);
+    }
+
+    // ALL 5 active DO_NOT_RETRY guardrails must survive intact!
+    const survivingDnr = saved.atoms.filter((a) => a.status === 'DO_NOT_RETRY');
+    expect(survivingDnr).toHaveLength(5);
+    expect(survivingDnr.map((a) => a.id).sort()).toEqual([
+      'dnr_keep_0',
+      'dnr_keep_1',
+      'dnr_keep_2',
+      'dnr_keep_3',
+      'dnr_keep_4'
+    ]);
+  });
+});
+
+describe('Adversarial 6: Simultaneous Jira AC edit (J bump) + stale agent checkpoint race & OCC', () => {
+  it('retries cleanly on concurrent Jira trigger + checkpoint write collision without losing J, ACs, or agent atoms', async () => {
+    const baseStore = new MemoryKvsStore();
+    // Simulate real interleaving: delay every get() by 5ms so concurrent writers read the SAME initial revision before either commits!
+    const racingAsyncStore: KeyValueStore = {
+      async get<T>(key: string) {
+        await new Promise((r) => setTimeout(r, 5));
+        return baseStore.get<T>(key);
+      },
+      set: baseStore.set.bind(baseStore),
+      delete: baseStore.delete.bind(baseStore),
+      queryBeginsWith: baseStore.queryBeginsWith.bind(baseStore),
+      transactSetMany: baseStore.transactSetMany.bind(baseStore),
+      transactCompareAndSet: baseStore.transactCompareAndSet.bind(baseStore)
+    };
+
+    const repo = new SyncMindRepository(racingAsyncStore);
+    const svc = new SyncMindService(repo, new AdversarialAtlassianClient());
+
+    const lease = await svc.acquireLease({
+      issueKey: 'SYNC-7',
+      intent: 'Concurrent race test',
+      passport: PASSPORT_A
+    });
+    const observedAtStart = { J: 1, C: 0, A: 0 };
+
+    // Fire Jira AC edit trigger + agent checkpoint + second checkpoint concurrently!
+    const [triggerRes, cpRes1, cpRes2] = await Promise.all([
+      svc.handleJiraIssueUpdatedEvent({
+        issue: {
+          key: 'SYNC-7',
+          fields: {
+            summary: 'Concurrent race ticket',
+            status: { name: 'In Progress' },
+            description: '- AC-1: Enforce strict lease checks\n- AC-2: Preserve DO_NOT_RETRY guardrails\n- AC-3: Newly added mid-flight AC'
+          }
+        },
+        changelog: { items: [{ field: 'description', fromString: '2 ACs', toString: '3 ACs' }] }
+      }),
+      svc.checkpoint({
+        issueKey: 'SYNC-7',
+        summary: 'Agent checkpoint 1',
+        filesTouched: ['src/a.ts'],
+        nextStep: 'Continue',
+        observedClock: observedAtStart,
+        leaseToken: lease.lease.token,
+        passport: PASSPORT_A,
+        atoms: [{ kind: 'DECISION', symbol: 'sym.one', scope: 'src/a.ts', statement: 'Keep atom one' }]
+      }),
+      svc.checkpoint({
+        issueKey: 'SYNC-7',
+        summary: 'Agent checkpoint 2',
+        filesTouched: ['src/b.ts'],
+        nextStep: 'Verify',
+        observedClock: observedAtStart,
+        leaseToken: lease.lease.token,
+        passport: PASSPORT_A,
+        atoms: [{ kind: 'DECISION', symbol: 'sym.two', scope: 'src/b.ts', statement: 'Keep atom two' }]
+      })
+    ]);
+
+    expect(triggerRes.skipped).toBe(false);
+    expect(cpRes1.status).toBe('CHECKPOINT_RECORDED');
+    expect(cpRes2.status).toBe('CHECKPOINT_RECORDED');
+
+    const finalState = (await repo.getIssueState('SYNC-7'))!;
+    // Zero lost updates: J bumped to 2, A bumped to 2, all 3 ACs preserved, both checkpoints & both atoms preserved!
+    expect(finalState.clock).toEqual({ J: 2, C: 0, A: 2 });
+    expect(finalState.acceptance_criteria).toHaveLength(3);
+    expect(finalState.checkpoints).toHaveLength(2);
+    expect(finalState.atoms.some((a) => a.symbol === 'sym.one')).toBe(true);
+    expect(finalState.atoms.some((a) => a.symbol === 'sym.two')).toBe(true);
+    expect(finalState.revision).toBe(4); // acquireLease (1) + 3 concurrent writes
+
+    // If an agent checkpoints with observedClock={J:1} AFTER J=2 committed, drift_warning flags J even on retry
+    const staleCp = await svc.checkpoint({
+      issueKey: 'SYNC-7',
+      summary: 'Stale agent follow-up',
+      filesTouched: ['src/c.ts'],
+      nextStep: 'Refresh preflight',
+      observedClock: { J: 1, C: 0, A: 2 },
+      leaseToken: lease.lease.token,
+      passport: PASSPORT_A
+    });
+    expect(staleCp.status).toBe('CHECKPOINT_RECORDED');
+    if (staleCp.status === 'CHECKPOINT_RECORDED') {
+      expect(staleCp.drift_warning?.stale_dimensions).toContain('J');
+    }
+  });
+
+  it('throws OptimisticLockError after bounded retries under perpetual write contention', async () => {
+    const inner = new MemoryKvsStore();
+    const perpetuallyContendedStore: KeyValueStore = {
+      get: inner.get.bind(inner),
+      set: inner.set.bind(inner),
+      delete: inner.delete.bind(inner),
+      queryBeginsWith: inner.queryBeginsWith.bind(inner),
+      transactSetMany: inner.transactSetMany.bind(inner),
+      async transactCompareAndSet() {
+        throw new OptimisticLockError('Simulated perpetual contention');
+      }
+    };
+    const repo = new SyncMindRepository(perpetuallyContendedStore);
+
+    await expect(
+      repo.updateIssueState(
+        'SYNC-8',
+        (state) => ({ commit: true, nextState: state, result: null }),
+        { maxRetries: 2 }
+      )
+    ).rejects.toBeInstanceOf(OptimisticLockError);
+  });
+});

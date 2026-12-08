@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import type { AgentPassport, LeaseRecord, VectorClock } from './types';
 
 export const DEFAULT_LEASE_TTL_SECONDS = 900; // 15 minutes
@@ -11,11 +12,19 @@ export function sanitizePassport(passport?: Partial<AgentPassport> | null): Agen
   return { client, model, session_id };
 }
 
+export function maskLeaseToken(lease: LeaseRecord | null): LeaseRecord | null {
+  if (!lease) return null;
+  return {
+    ...lease,
+    token: '[REDACTED]'
+  };
+}
+
 export function isLeaseExpired(lease: LeaseRecord | null, nowIso: string = new Date().toISOString()): boolean {
   if (!lease) return true;
   const expiresMs = Date.parse(lease.expires_at);
   const nowMs = Date.parse(nowIso);
-  if (Number.isNaN(expiresMs)) return true;
+  if (Number.isNaN(expiresMs) || Number.isNaN(nowMs)) return true;
   return nowMs >= expiresMs;
 }
 
@@ -37,10 +46,11 @@ export function evaluateLeaseAcquisition(
   nowIso: string = new Date().toISOString(),
   tokenOverride?: string
 ): LeaseAttemptResult {
-  const clampedTtl = Math.max(30, Math.min(MAX_LEASE_TTL_SECONDS, Math.floor(ttlSeconds)));
+  const safeTtlInput = Number.isFinite(ttlSeconds) ? ttlSeconds : DEFAULT_LEASE_TTL_SECONDS;
+  const clampedTtl = Math.max(30, Math.min(MAX_LEASE_TTL_SECONDS, Math.floor(safeTtlInput)));
   const nowMs = Date.parse(nowIso);
   const expiresAt = new Date(nowMs + clampedTtl * 1000).toISOString();
-  const cleanIntent = intent.trim().slice(0, 240) || 'active-implementation';
+  const cleanIntent = String(intent ?? '').trim().slice(0, 240) || 'active-implementation';
 
   if (existingLease && !isLeaseExpired(existingLease, nowIso)) {
     const remainingSec = Math.max(0, Math.round((Date.parse(existingLease.expires_at) - nowMs) / 1000));
@@ -61,7 +71,7 @@ export function evaluateLeaseAcquisition(
 
     return {
       status: 'CONFLICT',
-      lease: existingLease,
+      lease: maskLeaseToken(existingLease)!,
       conflict_holder: existingLease.holder,
       remaining_seconds: remainingSec
     };
@@ -69,7 +79,7 @@ export function evaluateLeaseAcquisition(
 
   const token =
     tokenOverride ??
-    `lease_${issueKey}_${passport.session_id.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 16)}_${nowMs}`;
+    `lease_${issueKey}_${passport.session_id.replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 16)}_${nowMs}_${crypto.randomBytes(6).toString('hex')}`;
 
   const acquired: LeaseRecord = {
     issue_key: issueKey,
@@ -95,20 +105,32 @@ export function validateCooperativeLease(
   providedToken?: string,
   nowIso: string = new Date().toISOString()
 ): { valid: boolean; reason?: string } {
-  if (!lease || isLeaseExpired(lease, nowIso)) {
-    return { valid: true };
+  const cleanToken = typeof providedToken === 'string' ? providedToken.trim() : '';
+  if (!lease) {
+    return {
+      valid: false,
+      reason: cleanToken
+        ? 'No active cooperative lease exists for this issue (token rejected or already released).'
+        : 'Active cooperative lease and matching leaseToken are required before mutating issue memory.'
+    };
   }
-  if (lease.holder.session_id === passport.session_id) {
-    if (providedToken && providedToken !== lease.token) {
-      return { valid: false, reason: 'Lease token mismatch for active session.' };
-    }
-    return { valid: true };
+  if (isLeaseExpired(lease, nowIso)) {
+    return {
+      valid: false,
+      reason: `Cooperative lease held by ${lease.holder.client}/${lease.holder.model} expired at ${lease.expires_at}; acquire a fresh lease.`
+    };
   }
-  if (providedToken && providedToken === lease.token) {
-    return { valid: true };
+  if (lease.holder.session_id !== passport.session_id) {
+    return {
+      valid: false,
+      reason: `Issue leased by ${lease.holder.client}/${lease.holder.model} (session=${lease.holder.session_id}) until ${lease.expires_at}.`
+    };
   }
-  return {
-    valid: false,
-    reason: `Issue leased by ${lease.holder.client}/${lease.holder.model} (session=${lease.holder.session_id}) until ${lease.expires_at}.`
-  };
+  if (!cleanToken || cleanToken !== lease.token) {
+    return {
+      valid: false,
+      reason: 'Missing or mismatched leaseToken for active session.'
+    };
+  }
+  return { valid: true };
 }

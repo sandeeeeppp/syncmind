@@ -1,8 +1,11 @@
 import { tokenizeText } from './memory';
 import type { ArchivalPointer, MemoryAtom } from './types';
 
+export type PriorityTier = 1 | 2 | 3 | 4;
+
 export interface RankedAtom {
   atom: MemoryAtom;
+  priority_tier: PriorityTier;
   bm25_score: number;
   rrf_score: number;
   hop_distance: number;
@@ -12,6 +15,8 @@ export interface RankedAtom {
 export interface RetrievalOptions {
   query: string;
   tokenBudget: number;
+  filesTouched?: string[];
+  focusSymbols?: string[];
   page?: number;
   pageSize?: number;
   k1?: number;
@@ -32,6 +37,46 @@ export interface RetrievalResult {
 
 export function estimateTokens(text: string): number {
   return Math.max(1, Math.ceil(text.length / 4));
+}
+
+export function normalizeScopePath(p: string): string {
+  return String(p ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/\\/g, '/')
+    .replace(/^\.\//, '')
+    .replace(/\/+/g, '/');
+}
+
+export function matchesFilesOrSymbols(
+  atom: MemoryAtom,
+  filesTouched: string[],
+  focusSymbols: string[]
+): boolean {
+  const atomScope = normalizeScopePath(atom.scope);
+  const atomSym = String(atom.symbol ?? '').trim().toLowerCase();
+
+  if (atomScope && atomScope !== 'issue' && filesTouched.length > 0) {
+    for (const rawFile of filesTouched) {
+      const f = normalizeScopePath(rawFile);
+      if (!f) continue;
+      if (atomScope === f || atomScope.endsWith(`/${f}`) || f.endsWith(`/${atomScope}`)) {
+        return true;
+      }
+    }
+  }
+
+  if (atomSym && atomSym !== 'global' && focusSymbols.length > 0) {
+    for (const rawSym of focusSymbols) {
+      const s = String(rawSym ?? '').trim().toLowerCase();
+      if (!s) continue;
+      if (atomSym === s || atomSym.startsWith(`${s}.`) || s.startsWith(`${atomSym}.`)) {
+        return true;
+      }
+    }
+  }
+
+  return false;
 }
 
 export function computeBm25Scores(
@@ -83,7 +128,11 @@ export function computeBm25Scores(
 }
 
 /**
- * Pure-TS BM25 + RRF + Letta-style Core vs Archival paging over primary + 1-2 hop neighbor atoms.
+ * Pure-TS BM25 + RRF + Deterministic 4-Tier Priority Packing & Archival Paging:
+ * - Tier 1: Active DO_NOT_RETRY negative knowledge (never dropped unless budget cannot fit a single entry)
+ * - Tier 2: Active constraints/decisions matching current filesTouched / symbols
+ * - Tier 3: Active decisions/contracts & core constraints
+ * - Tier 4: Remaining ranked archival history trimmed cleanly to tokenBudget
  */
 export function retrieveWithBm25Rrf(
   atoms: MemoryAtom[],
@@ -92,10 +141,13 @@ export function retrieveWithBm25Rrf(
   const page = Math.max(1, options.page ?? 1);
   const pageSize = Math.max(1, Math.min(25, options.pageSize ?? 6));
   const rrfK = options.rrfK ?? 60;
+  const budget = Math.max(1, Math.floor(options.tokenBudget));
 
   // Only consider ACTIVE or DO_NOT_RETRY atoms for live working memory retrieval
   const liveAtoms = atoms.filter((a) => a.status === 'ACTIVE' || a.status === 'DO_NOT_RETRY');
   const queryTokens = tokenizeText(options.query);
+  const filesTouched = options.filesTouched ?? [];
+  const focusSymbols = options.focusSymbols ?? [];
 
   const bm25Map = computeBm25Scores(
     liveAtoms.map((a) => ({
@@ -137,59 +189,93 @@ export function retrieveWithBm25Rrf(
   const rankPriority = new Map<string, number>();
   byPriority.forEach((a, idx) => rankPriority.set(a.id, idx + 1));
 
-  const ranked: RankedAtom[] = liveAtoms
-    .map((atom) => {
-      const r1 = rankBm25.get(atom.id) ?? liveAtoms.length;
-      const r2 = rankHop.get(atom.id) ?? liveAtoms.length;
-      const r3 = rankPriority.get(atom.id) ?? liveAtoms.length;
-      const rrf = 1 / (rrfK + r1) + 1 / (rrfK + r2) + 1 / (rrfK + r3);
-      return {
-        atom,
-        bm25_score: Number((bm25Map.get(atom.id) ?? 0).toFixed(4)),
-        rrf_score: Number(rrf.toFixed(6)),
-        hop_distance: atom.hop_distance ?? 0,
-        estimated_tokens: estimateTokens(`${atom.symbol} ${atom.scope} ${atom.statement}`)
-      };
-    })
-    .sort((a, b) => b.rrf_score - a.rrf_score || a.hop_distance - b.hop_distance);
+  const classifyTier = (atom: MemoryAtom): PriorityTier => {
+    if (atom.status === 'DO_NOT_RETRY') return 1;
+    const isConstraintOrDecision =
+      atom.kind === 'CONTRACT' || atom.kind === 'DECISION' || atom.tier === 'CORE';
+    if (isConstraintOrDecision && matchesFilesOrSymbols(atom, filesTouched, focusSymbols)) {
+      return 2;
+    }
+    if (isConstraintOrDecision) {
+      return 3;
+    }
+    return 4;
+  };
 
-  // Letta-style Core vs Archival paging
+  const ranked: RankedAtom[] = liveAtoms.map((atom) => {
+    const r1 = rankBm25.get(atom.id) ?? liveAtoms.length;
+    const r2 = rankHop.get(atom.id) ?? liveAtoms.length;
+    const r3 = rankPriority.get(atom.id) ?? liveAtoms.length;
+    const rrf = 1 / (rrfK + r1) + 1 / (rrfK + r2) + 1 / (rrfK + r3);
+    return {
+      atom,
+      priority_tier: classifyTier(atom),
+      bm25_score: Number((bm25Map.get(atom.id) ?? 0).toFixed(4)),
+      rrf_score: Number(rrf.toFixed(6)),
+      hop_distance: atom.hop_distance ?? 0,
+      estimated_tokens: estimateTokens(`${atom.symbol} ${atom.scope} ${atom.statement}`)
+    };
+  });
+
+  const tier1 = ranked
+    .filter((r) => r.priority_tier === 1)
+    .sort(
+      (a, b) =>
+        a.hop_distance - b.hop_distance ||
+        (b.atom.failure_count ?? 1) - (a.atom.failure_count ?? 1) ||
+        b.rrf_score - a.rrf_score ||
+        b.atom.ingested_at.localeCompare(a.atom.ingested_at)
+    );
+
+  const tier2 = ranked
+    .filter((r) => r.priority_tier === 2)
+    .sort(
+      (a, b) =>
+        kindWeight(b.atom) - kindWeight(a.atom) ||
+        a.hop_distance - b.hop_distance ||
+        b.rrf_score - a.rrf_score ||
+        b.atom.ingested_at.localeCompare(a.atom.ingested_at)
+    );
+
+  const tier3 = ranked
+    .filter((r) => r.priority_tier === 3)
+    .sort(
+      (a, b) =>
+        kindWeight(b.atom) - kindWeight(a.atom) ||
+        a.hop_distance - b.hop_distance ||
+        b.atom.ingested_at.localeCompare(a.atom.ingested_at) ||
+        b.rrf_score - a.rrf_score
+    );
+
+  const tier4 = ranked
+    .filter((r) => r.priority_tier === 4)
+    .sort(
+      (a, b) =>
+        b.rrf_score - a.rrf_score ||
+        a.hop_distance - b.hop_distance ||
+        b.atom.ingested_at.localeCompare(a.atom.ingested_at)
+    );
+
   const corePinned: RankedAtom[] = [];
   const selected: RankedAtom[] = [];
   const overflowArchival: RankedAtom[] = [];
-
   let usedTokens = 0;
 
-  // Phase 1: Pin CORE & DO_NOT_RETRY guardrails up to 65% of budget (always include top dead-ends)
-  const coreBudget = Math.max(120, Math.floor(options.tokenBudget * 0.65));
-  const coreCandidates = ranked.filter(
-    (r) => r.atom.tier === 'CORE' || r.atom.status === 'DO_NOT_RETRY'
-  );
-  const nonCoreCandidates = ranked.filter(
-    (r) => !(r.atom.tier === 'CORE' || r.atom.status === 'DO_NOT_RETRY')
-  );
-
-  for (const item of coreCandidates) {
-    if (usedTokens + item.estimated_tokens <= coreBudget || corePinned.length === 0) {
-      corePinned.push(item);
+  // Strict tier-ordered packing: Tier 1 -> Tier 2 -> Tier 3 -> Tier 4
+  const orderedTiers = [...tier1, ...tier2, ...tier3, ...tier4];
+  for (const item of orderedTiers) {
+    if (usedTokens + item.estimated_tokens <= budget) {
       selected.push(item);
+      if (item.priority_tier <= 3) {
+        corePinned.push(item);
+      }
       usedTokens += item.estimated_tokens;
     } else {
       overflowArchival.push(item);
     }
   }
 
-  // Phase 2: Fill remaining budget from archival/neighbor candidates
-  for (const item of nonCoreCandidates) {
-    if (usedTokens + item.estimated_tokens <= options.tokenBudget) {
-      selected.push(item);
-      usedTokens += item.estimated_tokens;
-    } else {
-      overflowArchival.push(item);
-    }
-  }
-
-  // Phase 3: Paginate overflow archival pointers
+  // Paginate overflow archival pointers
   const start = (page - 1) * pageSize;
   const pageSlice = overflowArchival.slice(start, start + pageSize);
   const archivalPointers: ArchivalPointer[] = pageSlice.map((r) => ({

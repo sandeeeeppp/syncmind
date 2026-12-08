@@ -170,11 +170,18 @@ export async function runFourEpochSandbox(projectKey = 'SYNC'): Promise<SandboxS
   const shadow = { client: 'rovo-shadow-reviewer', model: 'atlassian-rovo', session_id: 'rovo-shadow-1' };
 
   // Seed 1-hop neighbor memory so BM25+RRF pulls cross-issue context
+  const neighborLease = await svc.acquireLease({
+    issueKey: neighborKey,
+    intent: 'Configure Redis cluster hash-tag contract',
+    ttlSeconds: 300,
+    passport: cursor
+  });
   await svc.checkpoint({
     issueKey: neighborKey,
     summary: 'Configured Redis cluster with TLS and hash-tag key prefix {auth:tok}',
     filesTouched: ['src/store/redis.ts'],
     nextStep: 'Expose revokeFamily(familyId)',
+    leaseToken: neighborLease.lease.token,
     passport: cursor,
     atoms: [
       {
@@ -185,6 +192,28 @@ export async function runFourEpochSandbox(projectKey = 'SYNC'): Promise<SandboxS
         tier: 'CORE'
       }
     ]
+  });
+  await svc.submitEvidence({
+    issueKey: neighborKey,
+    leaseToken: neighborLease.lease.token,
+    passport: cursor,
+    evidence: [
+      {
+        ac_id: 'AC-1',
+        claim: 'Redis cluster hash-tag store verified',
+        artifact_ref: 'tests/redis.test.ts#L18',
+        test_result: 'PASS',
+        confidence: 0.98
+      }
+    ]
+  });
+  await svc.resolveLoop({
+    issueKey: neighborKey,
+    resolutionSummary: 'Neighbor hash-tag contract seeded',
+    outcome: 'COMPLETED',
+    releaseLease: true,
+    leaseToken: neighborLease.lease.token,
+    passport: cursor
   });
 
   // =========================================================================
@@ -237,7 +266,7 @@ export async function runFourEpochSandbox(projectKey = 'SYNC'): Promise<SandboxS
       `Linked ADR-014 v1 synced (C=1)`,
       `Lease acquired by cursor/claude-3.7-sonnet (${e1Lease.status})`,
       `Recorded CONTRACT + DO_NOT_RETRY negative knowledge`,
-      `Auto-redacted ${e1Cp.redaction_count} secret token(s) before KVS write`
+      `Auto-redacted ${e1Cp.status === 'CHECKPOINT_RECORDED' ? e1Cp.redaction_count : 0} secret token(s) before KVS write`
     ],
     clock: e1State.clock,
     active_lease_holder: e1State.lease ? `${e1State.lease.holder.client}/${e1State.lease.holder.model}` : null,
@@ -401,6 +430,9 @@ export async function runFourEpochSandbox(projectKey = 'SYNC'): Promise<SandboxS
   });
 
   // Agent refreshes, aligns sibling redis.hashTag contract, and closes AC-3 -> PASS
+  const divergentHashTagAtom = e2State.atoms.find(
+    (a) => a.symbol === 'redis.hashTag' && a.status === 'ACTIVE'
+  );
   await svc.checkpoint({
     issueKey,
     summary: 'Aligned redis.hashTag contract with sibling ticket before closing AC-3',
@@ -414,7 +446,8 @@ export async function runFourEpochSandbox(projectKey = 'SYNC'): Promise<SandboxS
         symbol: 'redis.hashTag',
         scope: 'src/store/redis.ts',
         statement: 'Always wrap Redis multi-key operations in {auth:tok} hash tags on cluster mode',
-        tier: 'CORE'
+        tier: 'CORE',
+        ...(divergentHashTagAtom ? { supersedes_id: divergentHashTagAtom.id } : {})
       }
     ]
   });
@@ -444,7 +477,7 @@ export async function runFourEpochSandbox(projectKey = 'SYNC'): Promise<SandboxS
     subtitle: 'PM updates AC-3 & Confluence ADR v2 -> stale clock triggers Shadow DRIFT -> agent submits AC-3 evidence -> 100% PASS.',
     events: [
       `Jira J bumped + Confluence ADR-014 v2 bumped C`,
-      `Stale checkpoint detected: ${staleCp.drift_warning?.stale_dimensions.join(',') ?? 'J,C'}`,
+      `Stale checkpoint detected: ${(staleCp.status === 'CHECKPOINT_RECORDED' ? staleCp.drift_warning?.stale_dimensions.join(',') : undefined) ?? 'J,C'}`,
       `Shadow Reviewer flagged DRIFT (67% coverage, missing AC-3)`,
       `Agent synced clock, aligned redis.hashTag contract & submitted AC-3 -> PASS (100%)`
     ],

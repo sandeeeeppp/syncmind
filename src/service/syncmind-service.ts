@@ -8,6 +8,7 @@ import {
   evaluateConfidenceReceipt,
   extractAcceptanceCriteria,
   isReopenTransition,
+  maskLeaseToken,
   mergeClocks,
   reconcileMemoryBatch,
   redactDeep,
@@ -126,7 +127,7 @@ export class SyncMindService {
     }
 
     const persistedExisting = await this.repo.getIssueState(issueKey);
-    let state = persistedExisting ?? await this.repo.getOrCreateIssueState(issueKey);
+    let state = persistedExisting ?? (await this.repo.getOrCreateIssueState(issueKey));
     let twgStatus: { used: boolean; fallback_reason?: string } = { used: false };
     let confluenceStatus: ConfluenceSyncResult | undefined;
 
@@ -134,28 +135,7 @@ export class SyncMindService {
       const remote = await this.atlassian.hydrateIssueGraph(issueKey);
       twgStatus = { used: remote.twg_used, fallback_reason: remote.twg_fallback_reason };
       const nowIso = new Date().toISOString();
-      let changed = false;
-
-      if (remote.summary && remote.summary !== state.issue_summary) {
-        state.issue_summary = remote.summary;
-        changed = true;
-      }
-      if (remote.status && remote.status !== state.issue_status) {
-        state.issue_status = remote.status;
-        changed = true;
-      }
-      if (remote.acceptance_criteria.length > 0) {
-        const acChanged =
-          JSON.stringify(remote.acceptance_criteria) !== JSON.stringify(state.acceptance_criteria);
-        if (acChanged) {
-          state.acceptance_criteria = remote.acceptance_criteria;
-          changed = true;
-        }
-      }
-      if (remote.neighbors.length > 0) {
-        state.neighbors = remote.neighbors;
-        changed = true;
-      }
+      const hydratedConfMetas: ConfluenceSpecMeta[] = [];
 
       // Cross-product Confluence ADR sync via live Confluence Content Properties (fallback to local KVS in tests)
       for (const pageId of remote.confluence_page_ids.slice(0, 4)) {
@@ -202,30 +182,75 @@ export class SyncMindService {
         }
 
         if (confMeta) {
-          const existingRefIdx = state.confluence_adr_refs.findIndex((r) => r.page_id === pageId);
-          if (existingRefIdx === -1) {
-            state.confluence_adr_refs.push(confMeta);
-            state.clock = bumpClock(state.clock, 'C', confMeta.version);
+          hydratedConfMetas.push(confMeta);
+        }
+      }
+
+      const applyHydrationToState = (target: IssueMemoryState): { next: IssueMemoryState; changed: boolean } => {
+        const next: IssueMemoryState = {
+          ...target,
+          confluence_adr_refs: [...target.confluence_adr_refs],
+          drift_flags: [...target.drift_flags]
+        };
+        let changed = false;
+
+        if (remote.summary && remote.summary !== next.issue_summary) {
+          next.issue_summary = remote.summary;
+          changed = true;
+        }
+        if (remote.status && remote.status !== next.issue_status) {
+          next.issue_status = remote.status;
+          changed = true;
+        }
+        if (remote.acceptance_criteria.length > 0) {
+          const acChanged =
+            JSON.stringify(remote.acceptance_criteria) !== JSON.stringify(next.acceptance_criteria);
+          if (acChanged) {
+            next.acceptance_criteria = remote.acceptance_criteria;
             changed = true;
-          } else if (confMeta.version > state.confluence_adr_refs[existingRefIdx].version) {
-            state.confluence_adr_refs[existingRefIdx] = confMeta;
-            state.clock = bumpClock(state.clock, 'C', confMeta.version);
-            state.drift_flags.push({
+          }
+        }
+        if (remote.neighbors.length > 0) {
+          next.neighbors = remote.neighbors;
+          changed = true;
+        }
+
+        for (const confMeta of hydratedConfMetas) {
+          const existingRefIdx = next.confluence_adr_refs.findIndex((r) => r.page_id === confMeta.page_id);
+          if (existingRefIdx === -1) {
+            next.confluence_adr_refs.push(confMeta);
+            next.clock = bumpClock(next.clock, 'C', confMeta.version);
+            changed = true;
+          } else if (confMeta.version > next.confluence_adr_refs[existingRefIdx].version) {
+            next.confluence_adr_refs[existingRefIdx] = confMeta;
+            next.clock = bumpClock(next.clock, 'C', confMeta.version);
+            next.drift_flags.push({
               id: `drift_${issueKey}_c${confMeta.version}`,
-              reason: `Linked Confluence spec "${confMeta.title ?? pageId}" updated to v${confMeta.version}.`,
+              reason: `Linked Confluence spec "${confMeta.title ?? confMeta.page_id}" updated to v${confMeta.version}.`,
               severity: 'HIGH',
               flagged_by: { client: 'confluence-sync', model: 'content-property', session_id: confMeta.content_hash },
-              clock: { ...state.clock },
+              clock: { ...next.clock },
               created_at: nowIso
             });
             changed = true;
           }
         }
-      }
 
-      if (!options.readOnly && (changed || !persistedExisting)) {
-        state.updated_at = nowIso;
-        state = await this.repo.saveIssueState(state);
+        return { next, changed };
+      };
+
+      if (options.readOnly) {
+        state = applyHydrationToState(state).next;
+      } else {
+        const updated = await this.repo.updateIssueState<boolean>(issueKey, (latest, { isNew }) => {
+          const { next, changed } = applyHydrationToState(latest);
+          if (!changed && !isNew) {
+            return { commit: false, result: false };
+          }
+          next.updated_at = nowIso;
+          return { commit: true, nextState: next, result: true };
+        });
+        state = updated.state;
       }
     }
 
@@ -284,10 +309,15 @@ export class SyncMindService {
       })
     );
 
+    const safeStateCopy: IssueMemoryState = {
+      ...state,
+      lease: maskLeaseToken(state.lease)
+    };
+
     return {
       issue_key: issueKey,
       clock: state.clock,
-      state,
+      state: safeStateCopy,
       compiled_lens: compiledLens,
       confidence_receipt: state.last_receipt,
       collisions,
@@ -346,106 +376,172 @@ export class SyncMindService {
 
     const passport = sanitizePassport(input.passport);
     const nowIso = new Date().toISOString();
-    const state = await this.repo.getOrCreateIssueState(issueKey);
 
-    const leaseCheck = validateCooperativeLease(state.lease, passport, input.leaseToken, nowIso);
-    if (!leaseCheck.valid) {
+    type CheckpointMutateResult =
+      | {
+          status: 'LEASE_CONFLICT';
+          reason?: string;
+          clock: VectorClock;
+          active_lease: ReturnType<typeof maskLeaseToken>;
+        }
+      | {
+          status: 'CHECKPOINT_RECORDED';
+          checkpoint_id: string;
+          clock: VectorClock;
+          reconciliations: ReturnType<typeof reconcileMemoryBatch>['events'];
+          redaction_count: number;
+          drift_warning: {
+            stale_dimensions: Array<'J' | 'C' | 'A'>;
+            relation: string;
+            message: string;
+          } | null;
+        };
+
+    const { result } = await this.repo.updateIssueState<CheckpointMutateResult>(
+      issueKey,
+      (state) => {
+        const leaseCheck = validateCooperativeLease(state.lease, passport, input.leaseToken, nowIso);
+        if (!leaseCheck.valid) {
+          return {
+            commit: false,
+            result: {
+              status: 'LEASE_CONFLICT',
+              reason: leaseCheck.reason,
+              clock: state.clock,
+              active_lease: maskLeaseToken(state.lease)
+            }
+          };
+        }
+
+        let driftWarning: {
+          stale_dimensions: Array<'J' | 'C' | 'A'>;
+          relation: string;
+          message: string;
+        } | null = null;
+
+        if (input.observedClock) {
+          const cmp = compareClocks(
+            {
+              J: input.observedClock.J ?? 0,
+              C: input.observedClock.C ?? 0,
+              A: input.observedClock.A ?? 0
+            },
+            state.clock
+          );
+          if (cmp.is_stale_on_truth) {
+            driftWarning = {
+              stale_dimensions: cmp.stale_dimensions,
+              relation: cmp.relation,
+              message: `Observed clock is stale on [${cmp.stale_dimensions.join(', ')}]. Run syncmind-preflight to refresh Jira AC / Confluence ADR.`
+            };
+          }
+        }
+
+        const nextClock = bumpClock(state.clock, 'A');
+        const reconciled = reconcileMemoryBatch(
+          state.atoms,
+          input.atoms ?? [],
+          passport,
+          nextClock,
+          nowIso,
+          issueKey
+        );
+
+        const sanitizedMeta = redactDeep({
+          summary: String(input.summary ?? '').trim(),
+          files_touched: (Array.isArray(input.filesTouched) ? input.filesTouched : []).slice(0, 40),
+          next_step: String(input.nextStep ?? '').trim()
+        });
+
+        const conflictEvents = reconciled.events.filter((e) => e.op === 'CONFLICT');
+        const conflictFlags = conflictEvents.map((ce, idx) => ({
+          id: `drift_${issueKey}_conflict_a${nextClock.A}_${idx}`,
+          reason: `Polarity conflict on ${ce.normalized_key}: ${ce.reason}`,
+          severity: 'HIGH' as const,
+          flagged_by: passport,
+          clock: nextClock,
+          created_at: nowIso
+        }));
+
+        const checkpointId = `cp_${issueKey}_a${nextClock.A}`;
+        const nextState: IssueMemoryState = {
+          ...state,
+          clock: nextClock,
+          atoms: reconciled.atoms,
+          drift_flags: [...state.drift_flags, ...conflictFlags],
+          checkpoints: [
+            ...state.checkpoints,
+            {
+              checkpoint_id: checkpointId,
+              summary: sanitizedMeta.value.summary,
+              files_touched: sanitizedMeta.value.files_touched,
+              next_step: sanitizedMeta.value.next_step,
+              passport,
+              clock: nextClock,
+              reconciliations: reconciled.events,
+              created_at: nowIso
+            }
+          ],
+          redaction_stats: {
+            total_redactions:
+              state.redaction_stats.total_redactions +
+              reconciled.redactionCount +
+              sanitizedMeta.redactionCount,
+            last_redacted_types: Array.from(
+              new Set([
+                ...state.redaction_stats.last_redacted_types,
+                ...reconciled.redactedTypes,
+                ...sanitizedMeta.redactedTypes
+              ])
+            )
+          },
+          updated_at: nowIso
+        };
+
+        return {
+          commit: true,
+          nextState,
+          result: {
+            status: 'CHECKPOINT_RECORDED',
+            checkpoint_id: checkpointId,
+            clock: nextClock,
+            reconciliations: reconciled.events,
+            redaction_count: reconciled.redactionCount + sanitizedMeta.redactionCount,
+            drift_warning: driftWarning
+          }
+        };
+      }
+    );
+
+    if (result.status === 'LEASE_CONFLICT') {
       return {
         issue_key: issueKey,
         status: 'LEASE_CONFLICT' as const,
-        reason: leaseCheck.reason,
-        clock: state.clock,
-        active_lease: state.lease
+        reason: result.reason,
+        clock: result.clock,
+        active_lease: result.active_lease
       };
     }
-
-    let driftWarning: {
-      stale_dimensions: Array<'J' | 'C' | 'A'>;
-      relation: string;
-      message: string;
-    } | null = null;
-
-    if (input.observedClock) {
-      const cmp = compareClocks(
-        { J: input.observedClock.J ?? 0, C: input.observedClock.C ?? 0, A: input.observedClock.A ?? 0 },
-        state.clock
-      );
-      if (cmp.is_stale_on_truth) {
-        driftWarning = {
-          stale_dimensions: cmp.stale_dimensions,
-          relation: cmp.relation,
-          message: `Observed clock is stale on [${cmp.stale_dimensions.join(', ')}]. Run syncmind-preflight to refresh Jira AC / Confluence ADR.`
-        };
-      }
-    }
-
-    const nextClock = bumpClock(state.clock, 'A');
-    const reconciled = reconcileMemoryBatch(
-      state.atoms,
-      input.atoms ?? [],
-      passport,
-      nextClock,
-      nowIso,
-      issueKey
-    );
-
-    const sanitizedMeta = redactDeep({
-      summary: input.summary.trim(),
-      files_touched: (input.filesTouched ?? []).slice(0, 40),
-      next_step: input.nextStep.trim()
-    });
-
-    const checkpointId = `cp_${issueKey}_a${nextClock.A}`;
-    const nextState: IssueMemoryState = {
-      ...state,
-      clock: nextClock,
-      atoms: reconciled.atoms,
-      checkpoints: [
-        ...state.checkpoints,
-        {
-          checkpoint_id: checkpointId,
-          summary: sanitizedMeta.value.summary,
-          files_touched: sanitizedMeta.value.files_touched,
-          next_step: sanitizedMeta.value.next_step,
-          passport,
-          clock: nextClock,
-          reconciliations: reconciled.events,
-          created_at: nowIso
-        }
-      ],
-      redaction_stats: {
-        total_redactions:
-          state.redaction_stats.total_redactions +
-          reconciled.redactionCount +
-          sanitizedMeta.redactionCount,
-        last_redacted_types: Array.from(
-          new Set([...reconciled.redactedTypes, ...sanitizedMeta.redactedTypes])
-        )
-      },
-      updated_at: nowIso
-    };
-
-    const saved = await this.repo.saveIssueState(nextState);
 
     console.info(
       '[SyncMind][Checkpoint]',
       JSON.stringify({
         issueKey,
-        checkpointId,
-        clock: saved.clock,
-        redactionCount: reconciled.redactionCount + sanitizedMeta.redactionCount,
-        staleDims: driftWarning?.stale_dimensions ?? []
+        checkpointId: result.checkpoint_id,
+        clock: result.clock,
+        redactionCount: result.redaction_count,
+        staleDims: result.drift_warning?.stale_dimensions ?? []
       })
     );
 
     return {
       issue_key: issueKey,
       status: 'CHECKPOINT_RECORDED' as const,
-      checkpoint_id: checkpointId,
-      clock: saved.clock,
-      reconciliations: reconciled.events,
-      redaction_count: reconciled.redactionCount + sanitizedMeta.redactionCount,
-      drift_warning: driftWarning
+      checkpoint_id: result.checkpoint_id,
+      clock: result.clock,
+      reconciliations: result.reconciliations,
+      redaction_count: result.redaction_count,
+      drift_warning: result.drift_warning
     };
   }
 
@@ -460,75 +556,117 @@ export class SyncMindService {
 
     const passport = sanitizePassport(input.passport);
     const nowIso = new Date().toISOString();
-    const state = await this.repo.getOrCreateIssueState(issueKey);
 
-    const leaseCheck = validateCooperativeLease(state.lease, passport, input.leaseToken, nowIso);
-    if (!leaseCheck.valid) {
+    type SubmitEvidenceResult =
+      | { status: 'LEASE_CONFLICT'; reason?: string; clock: VectorClock }
+      | {
+          status: 'EVIDENCE_RECORDED';
+          clock: VectorClock;
+          confidence_receipt: ConfidenceReceipt;
+          redaction_count: number;
+        };
+
+    const { state: saved, result } = await this.repo.updateIssueState<SubmitEvidenceResult>(
+      issueKey,
+      (state) => {
+        const leaseCheck = validateCooperativeLease(state.lease, passport, input.leaseToken, nowIso);
+        if (!leaseCheck.valid) {
+          return {
+            commit: false,
+            result: {
+              status: 'LEASE_CONFLICT',
+              reason: leaseCheck.reason,
+              clock: state.clock
+            }
+          };
+        }
+
+        const rawList = Array.isArray(input.evidence) ? input.evidence : [];
+        const cleanedEvidence = redactDeep(
+          rawList
+            .filter((ev) => ev && typeof ev === 'object' && String(ev.ac_id ?? '').trim())
+            .map((ev) => ({
+              ...ev,
+              ac_id: String(ev.ac_id).trim().toUpperCase(),
+              claim: String(ev.claim ?? ''),
+              artifact_ref: String(ev.artifact_ref ?? '').trim() || 'unreferenced-artifact',
+              submitted_at: ev.submitted_at ?? nowIso,
+              passport
+            }))
+        );
+
+        // Replace/append evidence by (ac_id, artifact_ref)
+        const mergedMap = new Map<string, EvidenceItem>();
+        for (const oldEv of state.evidence) {
+          mergedMap.set(`${oldEv.ac_id.toUpperCase()}::${oldEv.artifact_ref}`, oldEv);
+        }
+        for (const newEv of cleanedEvidence.value) {
+          mergedMap.set(`${newEv.ac_id.toUpperCase()}::${newEv.artifact_ref}`, newEv);
+        }
+
+        const nextClock = bumpClock(state.clock, 'A');
+        const draftState: IssueMemoryState = {
+          ...state,
+          clock: nextClock,
+          evidence: Array.from(mergedMap.values()),
+          redaction_stats: {
+            total_redactions: state.redaction_stats.total_redactions + cleanedEvidence.redactionCount,
+            last_redacted_types:
+              cleanedEvidence.redactedTypes.length > 0
+                ? cleanedEvidence.redactedTypes
+                : state.redaction_stats.last_redacted_types
+          },
+          updated_at: nowIso
+        };
+
+        const observedClock: VectorClock | undefined = input.observedClock
+          ? {
+              J: input.observedClock.J ?? state.clock.J,
+              C: input.observedClock.C ?? state.clock.C,
+              A: input.observedClock.A ?? state.clock.A
+            }
+          : undefined;
+
+        if (observedClock && !compareClocks(observedClock, state.clock).is_stale_on_truth) {
+          draftState.drift_flags = state.drift_flags.map((f) =>
+            !f.resolved &&
+            !f.id.includes('_conflict_') &&
+            f.clock.J <= state.clock.J &&
+            f.clock.C <= state.clock.C
+              ? { ...f, resolved: true, resolved_at: nowIso }
+              : f
+          );
+        }
+
+        const receipt = evaluateConfidenceReceipt(draftState, {
+          observedClock,
+          auditor: passport,
+          nowIso
+        });
+
+        draftState.last_receipt = receipt;
+        return {
+          commit: true,
+          nextState: draftState,
+          result: {
+            status: 'EVIDENCE_RECORDED',
+            clock: nextClock,
+            confidence_receipt: receipt,
+            redaction_count: cleanedEvidence.redactionCount
+          }
+        };
+      }
+    );
+
+    if (result.status === 'LEASE_CONFLICT') {
       return {
         issue_key: issueKey,
         status: 'LEASE_CONFLICT' as const,
-        reason: leaseCheck.reason,
-        clock: state.clock
+        reason: result.reason,
+        clock: result.clock
       };
     }
 
-    const cleanedEvidence = redactDeep(
-      input.evidence.map((ev) => ({
-        ...ev,
-        ac_id: ev.ac_id.trim().toUpperCase(),
-        submitted_at: ev.submitted_at ?? nowIso,
-        passport
-      }))
-    );
-
-    // Replace/append evidence by (ac_id, artifact_ref)
-    const mergedMap = new Map<string, EvidenceItem>();
-    for (const oldEv of state.evidence) {
-      mergedMap.set(`${oldEv.ac_id.toUpperCase()}::${oldEv.artifact_ref}`, oldEv);
-    }
-    for (const newEv of cleanedEvidence.value) {
-      mergedMap.set(`${newEv.ac_id.toUpperCase()}::${newEv.artifact_ref}`, newEv);
-    }
-
-    const nextClock = bumpClock(state.clock, 'A');
-    const draftState: IssueMemoryState = {
-      ...state,
-      clock: nextClock,
-      evidence: Array.from(mergedMap.values()),
-      redaction_stats: {
-        total_redactions: state.redaction_stats.total_redactions + cleanedEvidence.redactionCount,
-        last_redacted_types:
-          cleanedEvidence.redactedTypes.length > 0
-            ? cleanedEvidence.redactedTypes
-            : state.redaction_stats.last_redacted_types
-      },
-      updated_at: nowIso
-    };
-
-    const observedClock: VectorClock | undefined = input.observedClock
-      ? {
-          J: input.observedClock.J ?? state.clock.J,
-          C: input.observedClock.C ?? state.clock.C,
-          A: input.observedClock.A ?? state.clock.A
-        }
-      : undefined;
-
-    if (observedClock && !compareClocks(observedClock, state.clock).is_stale_on_truth) {
-      draftState.drift_flags = state.drift_flags.map((f) =>
-        !f.resolved && f.clock.J <= state.clock.J && f.clock.C <= state.clock.C
-          ? { ...f, resolved: true, resolved_at: nowIso }
-          : f
-      );
-    }
-
-    const receipt = evaluateConfidenceReceipt(draftState, {
-      observedClock,
-      auditor: passport,
-      nowIso
-    });
-
-    draftState.last_receipt = receipt;
-    const saved = await this.repo.saveIssueState(draftState);
     await this.mirrorConfluenceAdrLinks(saved, options.requireUserAuth ? 'user' : 'app');
 
     console.info(
@@ -536,18 +674,18 @@ export class SyncMindService {
       JSON.stringify({
         issueKey,
         clock: saved.clock,
-        verdict: receipt.verdict,
-        coverage: receipt.coverage_score,
-        redactionCount: cleanedEvidence.redactionCount
+        verdict: result.confidence_receipt.verdict,
+        coverage: result.confidence_receipt.coverage_score,
+        redactionCount: result.redaction_count
       })
     );
 
     return {
       issue_key: issueKey,
       status: 'EVIDENCE_RECORDED' as const,
-      clock: saved.clock,
-      confidence_receipt: receipt,
-      redaction_count: cleanedEvidence.redactionCount
+      clock: result.clock,
+      confidence_receipt: result.confidence_receipt,
+      redaction_count: result.redaction_count
     };
   }
 
@@ -562,73 +700,107 @@ export class SyncMindService {
 
     const passport = sanitizePassport(input.passport);
     const nowIso = new Date().toISOString();
-    const state = await this.repo.getOrCreateIssueState(issueKey);
+    const release = input.releaseLease !== false;
 
-    const leaseCheck = validateCooperativeLease(state.lease, passport, input.leaseToken, nowIso);
-    if (!leaseCheck.valid) {
+    type ResolveResult =
+      | { status: 'LEASE_CONFLICT'; reason?: string; clock: VectorClock }
+      | {
+          status: 'LOOP_RESOLVED';
+          outcome: 'COMPLETED' | 'HANDOFF' | 'BLOCKED';
+          lease_released: boolean;
+          clock: VectorClock;
+          confidence_receipt: ConfidenceReceipt;
+        };
+
+    const { state: saved, result } = await this.repo.updateIssueState<ResolveResult>(
+      issueKey,
+      (state) => {
+        const leaseCheck = validateCooperativeLease(state.lease, passport, input.leaseToken, nowIso);
+        if (!leaseCheck.valid) {
+          return {
+            commit: false,
+            result: {
+              status: 'LEASE_CONFLICT',
+              reason: leaseCheck.reason,
+              clock: state.clock
+            }
+          };
+        }
+
+        const nextClock = bumpClock(state.clock, 'A');
+        const sanitizedSummary = redactDeep(String(input.resolutionSummary ?? '').trim());
+
+        const reconciled = reconcileMemoryBatch(
+          state.atoms,
+          [
+            {
+              kind: 'DECISION',
+              symbol: `loop.${(input.outcome ?? 'COMPLETED').toLowerCase()}`,
+              scope: issueKey,
+              statement: sanitizedSummary.value || 'Loop resolved',
+              tier: 'CORE'
+            }
+          ],
+          passport,
+          nextClock,
+          nowIso,
+          issueKey
+        );
+
+        const draftState: IssueMemoryState = {
+          ...state,
+          clock: nextClock,
+          lease: release ? null : state.lease,
+          atoms: reconciled.atoms,
+          updated_at: nowIso
+        };
+
+        const receipt = evaluateConfidenceReceipt(draftState, { auditor: passport, nowIso });
+        draftState.last_receipt = receipt;
+
+        return {
+          commit: true,
+          nextState: draftState,
+          result: {
+            status: 'LOOP_RESOLVED',
+            outcome: input.outcome ?? 'COMPLETED',
+            lease_released: release,
+            clock: nextClock,
+            confidence_receipt: receipt
+          }
+        };
+      }
+    );
+
+    if (result.status === 'LEASE_CONFLICT') {
       return {
         issue_key: issueKey,
         status: 'LEASE_CONFLICT' as const,
-        reason: leaseCheck.reason,
-        clock: state.clock
+        reason: result.reason,
+        clock: result.clock
       };
     }
 
-    const nextClock = bumpClock(state.clock, 'A');
-    const sanitizedSummary = redactDeep(input.resolutionSummary.trim());
-
-    const release = input.releaseLease !== false;
-    const receipt = evaluateConfidenceReceipt(
-      { ...state, clock: nextClock },
-      { auditor: passport, nowIso }
-    );
-
-    const reconciled = reconcileMemoryBatch(
-      state.atoms,
-      [
-        {
-          kind: 'DECISION',
-          symbol: `loop.${(input.outcome ?? 'COMPLETED').toLowerCase()}`,
-          scope: issueKey,
-          statement: sanitizedSummary.value,
-          tier: 'CORE'
-        }
-      ],
-      passport,
-      nextClock,
-      nowIso,
-      issueKey
-    );
-
-    const nextState: IssueMemoryState = {
-      ...state,
-      clock: nextClock,
-      lease: release ? null : state.lease,
-      atoms: reconciled.atoms,
-      last_receipt: receipt,
-      updated_at: nowIso
-    };
-    const saved = await this.repo.saveIssueState(nextState);
     await this.mirrorConfluenceAdrLinks(saved, options.requireUserAuth ? 'user' : 'app');
 
     console.info(
       '[SyncMind][ResolveLoop]',
       JSON.stringify({
         issueKey,
-        outcome: input.outcome ?? 'COMPLETED',
-        leaseReleased: release,
+        outcome: result.outcome,
+        leaseReleased: result.lease_released,
         clock: saved.clock,
-        verdict: receipt.verdict
+        verdict: result.confidence_receipt.verdict
       })
     );
 
     return {
       issue_key: issueKey,
       status: 'LOOP_RESOLVED' as const,
-      outcome: input.outcome ?? 'COMPLETED',
-      lease_released: release,
-      clock: saved.clock,
-      confidence_receipt: receipt
+      outcome: result.outcome,
+      lease_released: result.lease_released,
+      clock: result.clock,
+      confidence_receipt: result.confidence_receipt
     };
   }
 
@@ -645,38 +817,45 @@ export class SyncMindService {
       input.passport ?? { client: 'rovo-shadow-reviewer', model: 'atlassian-rovo', session_id: 'rovo-audit' }
     );
     const nowIso = new Date().toISOString();
-    const state = await this.repo.getOrCreateIssueState(issueKey);
-    const baseReceipt = evaluateConfidenceReceipt(state, {
-      observedClock: input.observedClock
-        ? {
-            J: input.observedClock.J ?? state.clock.J,
-            C: input.observedClock.C ?? state.clock.C,
-            A: input.observedClock.A ?? state.clock.A
-          }
-        : state.clock,
-      auditor: passport,
-      nowIso
-    });
 
-    const sanitizedRationale = redactDeep(input.rationale.trim()).value;
-    const finalVerdict: AuditVerdict = input.verdict;
-    const receipt: ConfidenceReceipt = {
-      ...baseReceipt,
-      verdict: finalVerdict,
-      summary: `${finalVerdict}: ${sanitizedRationale} | ${baseReceipt.summary}`
-    };
+    const { state: saved, result: receipt } = await this.repo.updateIssueState<ConfidenceReceipt>(
+      issueKey,
+      (state) => {
+        const baseReceipt = evaluateConfidenceReceipt(state, {
+          observedClock: input.observedClock
+            ? {
+                J: input.observedClock.J ?? state.clock.J,
+                C: input.observedClock.C ?? state.clock.C,
+                A: input.observedClock.A ?? state.clock.A
+              }
+            : state.clock,
+          auditor: passport,
+          nowIso
+        });
 
-    const nextState: IssueMemoryState = {
-      ...state,
-      drift_flags:
-        finalVerdict === 'PASS'
-          ? state.drift_flags.map((f) => (f.resolved ? f : { ...f, resolved: true, resolved_at: nowIso }))
-          : state.drift_flags,
-      last_receipt: receipt,
-      shadow_verdicts: [...state.shadow_verdicts, receipt],
-      updated_at: nowIso
-    };
-    const saved = await this.repo.saveIssueState(nextState);
+        const sanitizedRationale = redactDeep(String(input.rationale ?? '').trim()).value;
+        const finalVerdict: AuditVerdict = input.verdict;
+        const nextReceipt: ConfidenceReceipt = {
+          ...baseReceipt,
+          verdict: finalVerdict,
+          summary: `${finalVerdict}: ${sanitizedRationale} | ${baseReceipt.summary}`
+        };
+
+        const nextState: IssueMemoryState = {
+          ...state,
+          drift_flags:
+            finalVerdict === 'PASS'
+              ? state.drift_flags.map((f) => (f.resolved ? f : { ...f, resolved: true, resolved_at: nowIso }))
+              : state.drift_flags,
+          last_receipt: nextReceipt,
+          shadow_verdicts: [...state.shadow_verdicts, nextReceipt],
+          updated_at: nowIso
+        };
+
+        return { commit: true, nextState, result: nextReceipt };
+      }
+    );
+
     await this.mirrorConfluenceAdrLinks(saved, options.requireUserAuth ? 'user' : 'app');
 
     console.info(
@@ -709,24 +888,29 @@ export class SyncMindService {
       input.passport ?? { client: 'rovo-shadow-reviewer', model: 'atlassian-rovo', session_id: 'rovo-audit' }
     );
     const nowIso = new Date().toISOString();
-    const state = await this.repo.getOrCreateIssueState(issueKey);
-    const sanitizedReason = redactDeep(input.reason.trim()).value;
+    const sanitizedReason = redactDeep(String(input.reason ?? '').trim()).value;
     const severity = input.severity ?? 'MEDIUM';
-    const flag = {
-      id: `drift_${issueKey}_${state.drift_flags.length + 1}`,
-      reason: sanitizedReason,
-      severity,
-      flagged_by: passport,
-      clock: { ...state.clock },
-      created_at: nowIso
-    };
 
-    const nextState: IssueMemoryState = {
-      ...state,
-      drift_flags: [...state.drift_flags, flag],
-      updated_at: nowIso
-    };
-    const saved = await this.repo.saveIssueState(nextState);
+    const { state: saved, result: flag } = await this.repo.updateIssueState(issueKey, (state) => {
+      const nextFlag = {
+        id: `drift_${issueKey}_${state.drift_flags.length + 1}`,
+        reason: sanitizedReason,
+        severity,
+        flagged_by: passport,
+        clock: { ...state.clock },
+        created_at: nowIso
+      };
+      return {
+        commit: true,
+        nextState: {
+          ...state,
+          drift_flags: [...state.drift_flags, nextFlag],
+          updated_at: nowIso
+        },
+        result: nextFlag
+      };
+    });
+
     await this.mirrorConfluenceAdrLinks(saved, options.requireUserAuth ? 'user' : 'app');
 
     console.info(
@@ -734,7 +918,7 @@ export class SyncMindService {
       JSON.stringify({
         issueKey,
         severity,
-        clock: state.clock
+        clock: saved.clock
       })
     );
 
@@ -785,7 +969,7 @@ export class SyncMindService {
   }
 
   /**
-   * Jira issue updated trigger handler (api.asApp() strictly, idempotent by payload hash).
+   * Jira issue updated trigger handler (api.asApp() strictly, idempotent by payload hash, OCC-safe).
    */
   async handleJiraIssueUpdatedEvent(event: {
     selfGenerated?: boolean;
@@ -823,79 +1007,109 @@ export class SyncMindService {
       .digest('hex')
       .slice(0, 24);
 
-    const state = await this.repo.getOrCreateIssueState(
+    const nowIso = new Date().toISOString();
+    const { result } = await this.repo.updateIssueState<{
+      skipped: boolean;
+      reason?: string;
+      prevClock?: VectorClock;
+      clock?: VectorClock;
+      acChanged?: boolean;
+      autopsy?: ReopenAutopsy;
+    }>(
       issueKey,
-      event.issue?.fields?.summary ?? '',
-      event.issue?.fields?.status?.name ?? 'To Do'
+      (state) => {
+        if (state.processed_event_hashes.includes(eventHash)) {
+          return {
+            commit: false,
+            result: { skipped: true, reason: 'duplicate_event_hash', clock: state.clock }
+          };
+        }
+
+        const nextClock = bumpClock(state.clock, 'J');
+        const summary = event.issue?.fields?.summary ?? state.issue_summary;
+        const status = event.issue?.fields?.status?.name ?? state.issue_status;
+        const extractedAcs = event.issue?.fields?.description
+          ? extractAcceptanceCriteria(event.issue.fields.description)
+          : state.acceptance_criteria;
+
+        let autopsy: ReopenAutopsy | undefined;
+        const statusChange = event.changelog?.items?.find(
+          (item) => item.field?.toLowerCase() === 'status'
+        );
+        if (statusChange && isReopenTransition(statusChange.fromString, statusChange.toString)) {
+          autopsy = buildReopenAutopsy(
+            { ...state, clock: nextClock },
+            statusChange.fromString ?? 'Done',
+            statusChange.toString ?? status,
+            nowIso
+          );
+        }
+
+        const acChanged = event.changelog?.items?.some((item) =>
+          ['description', 'summary'].includes((item.field ?? '').toLowerCase())
+        );
+        const driftFlags = [...state.drift_flags];
+        if (acChanged) {
+          driftFlags.push({
+            id: `drift_${issueKey}_j${nextClock.J}`,
+            reason: `Jira issue description/summary modified at J=${nextClock.J}.`,
+            severity: 'MEDIUM',
+            flagged_by: { client: 'jira-trigger', model: 'platform-event', session_id: eventHash },
+            clock: nextClock,
+            created_at: nowIso
+          });
+        }
+
+        const nextState: IssueMemoryState = {
+          ...state,
+          issue_summary: summary,
+          issue_status: status,
+          clock: nextClock,
+          acceptance_criteria: extractedAcs.length > 0 ? extractedAcs : state.acceptance_criteria,
+          drift_flags: driftFlags,
+          reopen_autopsies: autopsy ? [...state.reopen_autopsies, autopsy] : state.reopen_autopsies,
+          processed_event_hashes: [...state.processed_event_hashes, eventHash].slice(-48),
+          updated_at: nowIso
+        };
+
+        return {
+          commit: true,
+          nextState,
+          result: {
+            skipped: false,
+            prevClock: state.clock,
+            clock: nextClock,
+            acChanged: Boolean(acChanged),
+            autopsy
+          }
+        };
+      },
+      {
+        defaultSummary: event.issue?.fields?.summary ?? '',
+        defaultStatus: event.issue?.fields?.status?.name ?? 'To Do'
+      }
     );
 
-    if (state.processed_event_hashes.includes(eventHash)) {
+    if (result.skipped) {
       console.info(
         '[SyncMind][JiraTrigger]',
-        JSON.stringify({ issueKey, skipped: true, reason: 'duplicate_event_hash', clock: state.clock })
+        JSON.stringify({ issueKey, skipped: true, reason: result.reason, clock: result.clock })
       );
-      return { skipped: true, reason: 'duplicate_event_hash', clock: state.clock };
+      return { skipped: true, reason: result.reason, clock: result.clock };
     }
 
-    const nowIso = new Date().toISOString();
-    const nextClock = bumpClock(state.clock, 'J');
-    const summary = event.issue?.fields?.summary ?? state.issue_summary;
-    const status = event.issue?.fields?.status?.name ?? state.issue_status;
-    const extractedAcs = event.issue?.fields?.description
-      ? extractAcceptanceCriteria(event.issue.fields.description)
-      : state.acceptance_criteria;
-
-    let autopsy: ReopenAutopsy | undefined;
-    const statusChange = event.changelog?.items?.find((item) => item.field?.toLowerCase() === 'status');
-    if (statusChange && isReopenTransition(statusChange.fromString, statusChange.toString)) {
-      autopsy = buildReopenAutopsy(
-        { ...state, clock: nextClock },
-        statusChange.fromString ?? 'Done',
-        statusChange.toString ?? status,
-        nowIso
-      );
-    }
-
-    const acChanged = event.changelog?.items?.some((item) =>
-      ['description', 'summary'].includes((item.field ?? '').toLowerCase())
-    );
-    const driftFlags = [...state.drift_flags];
-    if (acChanged) {
-      driftFlags.push({
-        id: `drift_${issueKey}_j${nextClock.J}`,
-        reason: `Jira issue description/summary modified at J=${nextClock.J}.`,
-        severity: 'MEDIUM',
-        flagged_by: { client: 'jira-trigger', model: 'platform-event', session_id: eventHash },
-        clock: nextClock,
-        created_at: nowIso
-      });
-    }
-
-    const nextState: IssueMemoryState = {
-      ...state,
-      issue_summary: summary,
-      issue_status: status,
-      clock: nextClock,
-      acceptance_criteria: extractedAcs.length > 0 ? extractedAcs : state.acceptance_criteria,
-      drift_flags: driftFlags,
-      reopen_autopsies: autopsy ? [...state.reopen_autopsies, autopsy] : state.reopen_autopsies,
-      processed_event_hashes: [...state.processed_event_hashes, eventHash].slice(-48),
-      updated_at: nowIso
-    };
-
-    const saved = await this.repo.saveIssueState(nextState);
     console.info(
       '[SyncMind][JiraTrigger]',
       JSON.stringify({
         issueKey,
         skipped: false,
-        prevClock: state.clock,
-        nextClock: saved.clock,
-        acChanged: Boolean(acChanged),
-        autopsyId: autopsy?.autopsy_id ?? null
+        prevClock: result.prevClock,
+        nextClock: result.clock,
+        acChanged: result.acChanged,
+        autopsyId: result.autopsy?.autopsy_id ?? null
       })
     );
-    return { skipped: false, clock: saved.clock, autopsy };
+    return { skipped: false, clock: result.clock, autopsy: result.autopsy };
   }
 
   /**
@@ -973,29 +1187,34 @@ export class SyncMindService {
     await this.repo.saveConfluenceSpecMeta(meta);
     const confluenceSync = await this.atlassian.syncConfluenceSpecMetaProperty(meta, { authMode: 'app' });
 
-    // Best-effort same-store propagation (useful in tests/sandbox; Jira preflight reads live Confluence properties in prod)
+    // Best-effort same-store propagation using OCC so concurrent Jira/agent writes are never overwritten
     for (const issueKey of linkedIssues) {
-      const issueState = await this.repo.getIssueState(issueKey);
-      if (!issueState) continue;
-      const nextClock = mergeClocks(issueState.clock, { J: 0, C: version, A: 0 });
-      const refs = issueState.confluence_adr_refs.filter((r) => r.page_id !== pageId);
-      refs.push(meta);
-      await this.repo.saveIssueState({
-        ...issueState,
-        clock: nextClock,
-        confluence_adr_refs: refs,
-        drift_flags: [
-          ...issueState.drift_flags,
-          {
-            id: `drift_${issueKey}_c${version}`,
-            reason: `Linked Confluence spec "${title}" updated to v${version}.`,
-            severity: 'HIGH',
-            flagged_by: { client: 'confluence-trigger', model: 'platform-event', session_id: contentHash },
+      await this.repo.updateIssueState(issueKey, (issueState, { isNew }) => {
+        if (isNew) return { commit: false, result: null };
+        const nextClock = mergeClocks(issueState.clock, { J: 0, C: version, A: 0 });
+        const refs = issueState.confluence_adr_refs.filter((r) => r.page_id !== pageId);
+        refs.push(meta);
+        return {
+          commit: true,
+          nextState: {
+            ...issueState,
             clock: nextClock,
-            created_at: nowIso
-          }
-        ],
-        updated_at: nowIso
+            confluence_adr_refs: refs,
+            drift_flags: [
+              ...issueState.drift_flags,
+              {
+                id: `drift_${issueKey}_c${version}`,
+                reason: `Linked Confluence spec "${title}" updated to v${version}.`,
+                severity: 'HIGH',
+                flagged_by: { client: 'confluence-trigger', model: 'platform-event', session_id: contentHash },
+                clock: nextClock,
+                created_at: nowIso
+              }
+            ],
+            updated_at: nowIso
+          },
+          result: null
+        };
       });
     }
 

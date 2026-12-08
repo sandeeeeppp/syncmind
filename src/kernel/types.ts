@@ -45,6 +45,7 @@ export interface MemoryAtom {
   failure_reason?: string;
   failure_count?: number;
   supersedes_id?: string;
+  conflicts_with_id?: string;
   hit_count?: number;
   source_issue?: string;
   hop_distance?: number;
@@ -58,11 +59,12 @@ export interface IncomingAtomInput {
   valid_at?: string;
   tier?: MemoryTier;
   explicit_invalidate?: boolean;
+  supersedes_id?: string;
   attempt_signature?: string;
   failure_reason?: string;
 }
 
-export type ReconciliationOp = 'ADD' | 'UPDATE' | 'INVALIDATE' | 'NOOP';
+export type ReconciliationOp = 'ADD' | 'UPDATE' | 'INVALIDATE' | 'NOOP' | 'CONFLICT';
 
 export interface ReconciliationEvent {
   op: ReconciliationOp;
@@ -207,6 +209,8 @@ export interface CheckpointRecord {
 
 export interface IssueMemoryState {
   schema_version: 1;
+  revision?: number;
+  last_write_id?: string;
   project_key: string;
   issue_key: string;
   issue_summary: string;
