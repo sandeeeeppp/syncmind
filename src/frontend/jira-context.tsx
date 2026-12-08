@@ -167,7 +167,7 @@ const JiraIssueContextApp = () => {
         </SectionMessage>
       )}
 
-      <Inline space="space.100" shouldWrap>
+      <Inline space="space.075" shouldWrap>
         <Button
           appearance="primary"
           isDisabled={auditing || loading || data.can_edit === false}
@@ -186,7 +186,7 @@ const JiraIssueContextApp = () => {
           appearance="subtle"
           onClick={() => setShowDetails((prev) => !prev)}
         >
-          {showDetails ? 'Hide Details' : 'Engine Details'}
+          {showDetails ? 'Hide' : 'Details'}
         </Button>
       </Inline>
 
@@ -197,9 +197,9 @@ const JiraIssueContextApp = () => {
       {showDetails && (
         <Stack space="space.075">
           <Text>
-            <Strong>Context Window:</Strong> {data.estimated_tokens}/{data.token_budget} tok
+            <Strong>Context:</Strong> {data.estimated_tokens}/{data.token_budget} tok
             {data.raw_estimated_tokens
-              ? ` (${data.raw_estimated_tokens} raw -> ${data.savings_pct ?? 0}% saved)`
+              ? ` (${data.savings_pct ?? 0}% saved)`
               : ''}
           </Text>
           <CodeBlock text={promptText} language="text" />

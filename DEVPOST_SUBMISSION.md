@@ -65,7 +65,7 @@ We built **SyncMind** so Jira, Confluence, Teamwork Graph, and `@forge/kvs` act 
 
 ## Judge Quickstart
 
-1. Install SyncMind via the Forge external **Sharing** link (`https://developer.atlassian.com/console/myapps/e92f7179-53ac-43b6-b9e4-09f1a379474c/manage/distribution`).
+1. Install SyncMind via the public Forge **Sharing** install link *(copy your external install URL from Developer Console -> Distribution: `https://developer.atlassian.com/console/myapps/e92f7179-53ac-43b6-b9e4-09f1a379474c/manage/distribution`)*.
 2. Open **Apps -> SyncMind Control Plane** in Jira and click **Run 4-Step Demo** (zero setup required; works in both Light and Dark Mode).
 3. Open any Jira issue (`SyncMind Working Memory & Audit` / `SyncMind Memory`) to run **Shadow Audit**, **Preview Autopsy**, and **Copy PR Receipt Markdown**.
 4. *(Optional MCP setup)* Enable `SyncMind` (`syncmind-mcp-server`) in `admin.atlassian.com -> Apps -> Sites -> [Your Site] -> Connected apps` (see [JUDGES.md](./JUDGES.md) for the dual-install Confluence toggle note) and connect your IDE to `https://mcp.atlassian.com/forge/e92f7179-53ac-43b6-b9e4-09f1a379474c`.

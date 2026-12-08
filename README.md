@@ -8,19 +8,15 @@ Modern AI-assisted teams lose hours every day when switching between models/IDEs
 
 SyncMind turns Jira + Confluence + Teamwork Graph + `@forge/kvs` into an authoritative **3-way Context Control Plane**:
 
-```mermaid
-flowchart LR
-  IDE["Cursor / Claude Code / Antigravity"] -- "rovo:mcp (5 tools)" --> MCP["Forge MCP & Action Handlers"]
-  ROVO["Rovo Shadow Reviewer"] -- "skills/syncmind-audit" --> MCP
-  MCP --> SVC["SyncMindService (Fail-Closed Authz)"]
-  SVC --> KERNEL["Pure-TS Kernel (Vector Clocks, Mem0, BM25+RRF, TOON, Redactor)"]
-  SVC --> KVS["Sharded @forge/kvs (<240 KiB, <=25-op tx)"]
-  SVC --> TWG["Teamwork Graph (jiraSpaceWorkItems / confluencePageContributors) + REST Fallback"]
-  CONF["Confluence ADR Page"] <-- "Content Properties (syncmind-spec-meta / adr-link-state)" --> SVC
-  JIRA["Jira Issue Panel / Context / Project Control Plane"] <-- "@forge/resolver + Hybrid UI" --> SVC
-```
+![SyncMind Architecture](./submission-assets/architecture.svg)
 
-## Core Architecture (`src/`)
+### 30-Second Overview (3 Core Value Props)
+1. **Shared Dead-End Memory:** Failed approaches stay pinned as permanent `DO_NOT_RETRY` guardrails across Cursor, Claude Code, Antigravity, and Rovo, while cooperative locks prevent parallel overwrites and leaked tokens are scrubbed before persistence.
+2. **Mid-Flight Drift Guard:** Separate `(J, C, A)` clocks catch silent Jira Acceptance Criteria or linked Confluence spec edits mid-implementation and alert on sibling-ticket contract conflicts.
+3. **Shadow Audit Receipt:** Rovo (`SyncMind Shadow Reviewer`) and in-Jira audit checks map every AC ID to concrete test/artifact evidence (`PASS | DRIFT | BLOCKED`) with 1-click **PR Receipt Markdown** and automatic **3-Lane Reopen Autopsies**.
+
+<details>
+<summary><strong>Under the Hood: Pure-TS Kernel & Forge Internals (src/)</strong></summary>
 
 - **Pure-TS Kernel (`src/kernel/`)**
   - **3-Component Vector Clocks `(J, C, A)`** (`vector-clock.ts`): Separately tracks Jira AC/status epoch (`J`), Confluence ADR version (`C`), and Agent checkpoint epoch (`A`) to detect stale specs before or during implementation.
@@ -40,7 +36,9 @@ flowchart LR
   - `rovo:mcp` (`SyncMind Memory MCP` at `https://mcp.atlassian.com/forge/e92f7179-53ac-43b6-b9e4-09f1a379474c`): `syncmind-preflight`, `syncmind-acquire-lease`, `syncmind-checkpoint`, `syncmind-submit-evidence`, `syncmind-resolve-loop` (plus `docs/syncmind-mcp-client/SKILL.md`).
   - `rovo:agent` (`SyncMind Shadow Reviewer`) + `rovo:skill` (`skills/syncmind-audit/SKILL.md`).
   - `trigger`: `avi:jira:updated:issue` (`ignoreSelf: true`) & `avi:confluence:updated:page`.
-  - **Hybrid UI**: Native UI Kit 2 (`jira:issueContext`, `confluence:contentBylineItem` with `dynamicProperties`) + Vite Custom UI (`jira:issuePanel`, `jira:projectPage`, `jira:globalPage`) with **1-Click 4-Step Interactive Demo**.
+  - **Hybrid Forge UI + Jira Dark Mode**: Native UI Kit 2 (`jira:issueContext`, `confluence:contentBylineItem` with `dynamicProperties`) + Vite/React Custom UI (`jira:issuePanel`, `jira:projectPage`, `jira:globalPage`) using `view.theme.enable()` + `--ds-*` design tokens and **1-Click 4-Step Interactive Demo**.
+
+</details>
 
 ## Scripts & Verification
 
