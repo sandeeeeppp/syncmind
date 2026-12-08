@@ -3,6 +3,12 @@ import { invoke } from '@forge/bridge';
 import type { ProjectDashboardData, SandboxEpochSnapshot, SandboxSimulationResult } from '../types';
 import { BlastRadiusSvg } from './BlastRadiusSvg';
 
+interface AccessibleProject {
+  id?: string;
+  key: string;
+  name: string;
+}
+
 interface ProjectPageViewProps {
   projectKey: string;
   isGlobalPage?: boolean;
@@ -20,6 +26,8 @@ export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
 }) => {
   const [activeProjectKey, setActiveProjectKey] = useState(initialProjectKey);
   const [spaceInput, setSpaceInput] = useState(initialProjectKey);
+  const [accessibleProjects, setAccessibleProjects] = useState<AccessibleProject[]>([]);
+  const [discoveryDone, setDiscoveryDone] = useState(!isGlobalPage && Boolean(initialProjectKey));
   const [tab, setTab] = useState<'sandbox' | 'health' | 'graph'>('sandbox');
   const [dashboard, setDashboard] = useState<ProjectDashboardData | null>(null);
   const [sandbox, setSandbox] = useState<SandboxSimulationResult | null>(null);
@@ -31,7 +39,42 @@ export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
+  const demoProjectKey = activeProjectKey || 'SANDBOX';
+
+  const discoverProjects = async () => {
+    setLoadingDash(true);
+    setError(null);
+    try {
+      const res = await invoke<{ projects: AccessibleProject[] }>('getAccessibleProjects');
+      const projects = res?.projects ?? [];
+      setAccessibleProjects(projects);
+      if (projects.length > 0) {
+        const preferred =
+          initialProjectKey && projects.some((p) => p.key === initialProjectKey)
+            ? initialProjectKey
+            : projects[0].key;
+        setActiveProjectKey(preferred);
+        setSpaceInput(preferred);
+      } else {
+        setActiveProjectKey('');
+        setSpaceInput('');
+        setDashboard(null);
+        setLoadingDash(false);
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to discover accessible Jira spaces.');
+      setLoadingDash(false);
+    } finally {
+      setDiscoveryDone(true);
+    }
+  };
+
   const loadDashboard = async (key = activeProjectKey) => {
+    if (!key) {
+      setDashboard(null);
+      setLoadingDash(false);
+      return;
+    }
     setLoadingDash(true);
     setError(null);
     try {
@@ -50,7 +93,7 @@ export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
     setNotice(null);
     try {
       const res = await invoke<SandboxSimulationResult>('runSandboxSimulation', {
-        projectKey: activeProjectKey
+        projectKey: demoProjectKey
       });
       setSandbox(res);
       setActiveEpoch(1);
@@ -64,6 +107,7 @@ export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
   };
 
   const handleSeedDemo = async () => {
+    if (!activeProjectKey) return;
     setSeedingDemo(true);
     setError(null);
     setNotice(null);
@@ -83,6 +127,7 @@ export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
   };
 
   const handleResetDemo = async () => {
+    if (!activeProjectKey) return;
     setSeedingDemo(true);
     setError(null);
     setNotice(null);
@@ -109,13 +154,19 @@ export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
   };
 
   useEffect(() => {
+    if (isGlobalPage || !initialProjectKey) {
+      void discoverProjects();
+      return;
+    }
     setActiveProjectKey(initialProjectKey);
     setSpaceInput(initialProjectKey);
-  }, [initialProjectKey]);
+    setDiscoveryDone(true);
+  }, [initialProjectKey, isGlobalPage]);
 
   useEffect(() => {
+    if (!discoveryDone || !activeProjectKey) return;
     void loadDashboard(activeProjectKey);
-  }, [activeProjectKey]);
+  }, [discoveryDone, activeProjectKey]);
 
   const handleSwitchSpace = (e: React.FormEvent) => {
     e.preventDefault();
@@ -135,14 +186,16 @@ export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
   const isSandboxPreviewMode = liveIssues.length === 0 && previewIssues.length > 0;
 
   const mcpEndpoint = 'https://mcp.atlassian.com/forge/e92f7179-53ac-43b6-b9e4-09f1a379474c';
-  const starterPrompt = `Before editing any file for ${activeProjectKey} tickets, connect to SyncMind MCP (${mcpEndpoint}) and call:\n1. syncmind-preflight(issueKey="${activeProjectKey}-101", role="implementer", client="cursor", model="claude-3.7", sessionId="sess-1")\n2. syncmind-acquire-lease(issueKey="${activeProjectKey}-101", intent="Implement AC", ttlSeconds=900, client="cursor", model="claude-3.7", sessionId="sess-1")\n3. syncmind-checkpoint(...) after dead-ends/decisions\n4. syncmind-submit-evidence(...) + syncmind-resolve-loop(...)`;
+  const starterPrompt = `Before editing any file for ${demoProjectKey} tickets, connect to SyncMind MCP (${mcpEndpoint}) and call:\n1. syncmind-preflight(issueKey="${demoProjectKey}-101", role="implementer", client="cursor", model="claude-3.7", sessionId="sess-1")\n2. syncmind-acquire-lease(issueKey="${demoProjectKey}-101", intent="Implement AC", ttlSeconds=900, client="cursor", model="claude-3.7", sessionId="sess-1")\n3. syncmind-checkpoint(...) after dead-ends/decisions\n4. syncmind-submit-evidence(...) + syncmind-resolve-loop(...)`;
 
   return (
     <div className="sm-shell">
       <div className="sm-header">
         <div>
           <div className="sm-title-group">
-            <h2 className="sm-title">SyncMind Control Plane · Space {activeProjectKey}</h2>
+            <h2 className="sm-title">
+              SyncMind Control Plane{activeProjectKey ? ` · Space ${activeProjectKey}` : ''}
+            </h2>
             <span className="sm-pill sm-pill-brand">$0 LLM · Zero External Egress</span>
             <span className="sm-pill sm-pill-pass">Runs on Atlassian Ready</span>
           </div>
@@ -152,6 +205,23 @@ export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
         </div>
 
         <div className="sm-actions">
+          {isGlobalPage && accessibleProjects.length > 0 && (
+            <select
+              className="sm-select"
+              aria-label="Select Jira Space"
+              value={activeProjectKey}
+              onChange={(e) => {
+                setActiveProjectKey(e.target.value);
+                setSpaceInput(e.target.value);
+              }}
+            >
+              {accessibleProjects.map((proj) => (
+                <option key={proj.key} value={proj.key}>
+                  {proj.key} — {proj.name}
+                </option>
+              ))}
+            </select>
+          )}
           {isGlobalPage && (
             <form onSubmit={handleSwitchSpace} className="sm-actions">
               <input
@@ -161,7 +231,7 @@ export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
                 value={spaceInput}
                 onChange={(e) => setSpaceInput(e.target.value)}
               />
-              <button type="submit" className="sm-btn" disabled={loadingDash}>
+              <button type="submit" className="sm-btn" disabled={loadingDash || !spaceInput.trim()}>
                 Load Space
               </button>
             </form>
@@ -182,7 +252,7 @@ export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
           <button
             className="sm-btn"
             disabled={loadingDash}
-            onClick={() => void loadDashboard(activeProjectKey)}
+            onClick={() => (activeProjectKey ? void loadDashboard(activeProjectKey) : void discoverProjects())}
           >
             Refresh
           </button>
@@ -191,6 +261,17 @@ export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
 
       {error && <div className="sm-banner sm-banner-error">{error}</div>}
       {notice && <div className="sm-banner sm-banner-info">{notice}</div>}
+      {discoveryDone && !activeProjectKey && accessibleProjects.length === 0 && !error && (
+        <div className="sm-card sm-card-white sm-mb-12">
+          <div className="sm-card-title">
+            <span>Welcome to SyncMind Control Plane</span>
+            <span className="sm-pill sm-pill-brand">Cold-Start Ready</span>
+          </div>
+          <p className="sm-subtitle">
+            No Jira spaces found yet — Run 4-Step Demo below or create a Space.
+          </p>
+        </div>
+      )}
 
       {showOnboarding && (
         <div className="sm-card sm-card-white sm-mb-12">
@@ -219,7 +300,7 @@ export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
           <div className="sm-card-title">Tracked Issues</div>
           <div className="sm-kpi-value">{dashboard?.stats.total_issues ?? 0}</div>
           <div className="sm-subtitle">
-            Space {activeProjectKey}
+            {activeProjectKey ? `Space ${activeProjectKey}` : 'Sandbox Mode'}
             {isSandboxPreviewMode ? ` (+${previewIssues.length} demo)` : ''}
           </div>
         </div>
@@ -281,7 +362,7 @@ export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
                 <li>
                   <strong>Step 2 — Conflict Guard &amp; Handoff:</strong> Claude Code is blocked from
                   overwriting Cursor&apos;s active lock, then receives the &quot;Do Not Retry&quot; handoff and
-                  spots a contract conflict on sibling ticket <code>{activeProjectKey}-100</code>.
+                  spots a contract conflict on sibling ticket <code>{demoProjectKey}-100</code>.
                 </li>
                 <li>
                   <strong>Step 3 — Mid-Flight Drift Guard &amp; Shadow Audit:</strong> PM adds AC-3 &amp;
@@ -303,7 +384,7 @@ export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
                 </button>
                 <button
                   className="sm-btn"
-                  disabled={seedingDemo}
+                  disabled={seedingDemo || !activeProjectKey}
                   onClick={handleSeedDemo}
                 >
                   {seedingDemo ? 'Seeding...' : 'Seed Sample Tickets'}
@@ -491,10 +572,10 @@ export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
               {isSandboxPreviewMode && <span className="sm-pill sm-pill-purple">DEMO PREVIEW</span>}
             </div>
             <div className="sm-actions">
-              <button className="sm-btn" disabled={seedingDemo} onClick={handleSeedDemo}>
+              <button className="sm-btn" disabled={seedingDemo || !activeProjectKey} onClick={handleSeedDemo}>
                 Seed Sample Tickets
               </button>
-              <button className="sm-btn" disabled={seedingDemo} onClick={handleResetDemo}>
+              <button className="sm-btn" disabled={seedingDemo || !activeProjectKey} onClick={handleResetDemo}>
                 Reset Demo
               </button>
               <span>{heatmapIssues.length} issues</span>
@@ -502,8 +583,14 @@ export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
           </div>
           {heatmapIssues.length === 0 ? (
             <p className="sm-subtitle">
-              No Jira tickets tracked in space {activeProjectKey} yet. Open any ticket in{' '}
-              {activeProjectKey}, click <strong>Seed Sample Tickets</strong>, or run the 4-Step Demo!
+              {activeProjectKey ? (
+                <>
+                  No Jira tickets tracked in space {activeProjectKey} yet. Open any ticket in{' '}
+                  {activeProjectKey}, click <strong>Seed Sample Tickets</strong>, or run the 4-Step Demo!
+                </>
+              ) : (
+                <>No Jira spaces found yet — run the 4-Step Demo or create a Space.</>
+              )}
             </p>
           ) : (
             <div className="sm-heatmap-grid">
@@ -540,11 +627,14 @@ export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
               <span>Linked Tickets Map</span>
               {isSandboxPreviewMode && <span className="sm-pill sm-pill-purple">DEMO PREVIEW</span>}
             </div>
-            <span>{activeProjectKey}</span>
+            <span>{demoProjectKey}</span>
           </div>
           <BlastRadiusSvg
-            centerKey={currentEpoch?.state.issue_key ?? activeProjectKey}
-            centerLabel={currentEpoch?.state.issue_summary ?? `Space ${activeProjectKey}`}
+            centerKey={currentEpoch?.state.issue_key ?? demoProjectKey}
+            centerLabel={
+              currentEpoch?.state.issue_summary ??
+              (activeProjectKey ? `Space ${activeProjectKey}` : 'Sandbox Preview')
+            }
             verdict={currentEpoch?.verdict ?? `${heatmapIssues.length} ISSUES`}
             projectIssues={heatmapIssues}
             neighbors={currentEpoch?.state.neighbors}

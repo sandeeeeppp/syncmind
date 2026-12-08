@@ -49,9 +49,16 @@ export interface ConfluencePropertyReadResult<T = unknown> {
   reason?: string;
 }
 
+export interface AccessibleJiraProject {
+  id?: string;
+  key: string;
+  name: string;
+}
+
 export interface AtlassianClient {
   assertUserPermission(target: { issueKey?: string; projectKey?: string }, permissions: string[]): Promise<void>;
   hasUserPermission(target: { issueKey?: string; projectKey?: string }, permissions: string[]): Promise<boolean>;
+  listAccessibleProjects?(maxResults?: number): Promise<AccessibleJiraProject[]>;
   hydrateIssueGraph(issueKey: string): Promise<JiraHydrationResult>;
   syncConfluenceSpecMetaProperty(
     meta: ConfluenceSpecMeta,
@@ -203,6 +210,43 @@ export class ForgeAtlassianClient implements AtlassianClient {
       return true;
     } catch {
       return false;
+    }
+  }
+
+  async listAccessibleProjects(maxResults = 25): Promise<AccessibleJiraProject[]> {
+    const limit = Math.max(1, Math.min(50, Math.floor(maxResults)));
+    try {
+      const res = await api.asUser().requestJira(
+        route`/rest/api/3/project/search?maxResults=${limit}`,
+        { headers: { Accept: 'application/json' } }
+      );
+      if (res.status === 401 || res.status === 403) {
+        throw new PermissionDeniedError(`User lacks Jira project discovery access (HTTP ${res.status}).`);
+      }
+      if (!res.ok) {
+        return [];
+      }
+      const data = (await res.json()) as {
+        values?: Array<{ id?: string; key?: string; name?: string }>;
+      };
+      const out: AccessibleJiraProject[] = [];
+      for (const proj of data.values ?? []) {
+        if (!proj.key) continue;
+        try {
+          const validKey = assertValidProjectKey(proj.key);
+          out.push({
+            id: proj.id,
+            key: validKey,
+            name: proj.name?.trim() || validKey
+          });
+        } catch {
+          // Skip non-standard project keys
+        }
+      }
+      return out;
+    } catch (err) {
+      if (err instanceof PermissionDeniedError) throw err;
+      return [];
     }
   }
 

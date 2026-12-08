@@ -18,7 +18,7 @@
   2. Documented `forge deploy -e production` + `forge eligibility -e production` check passes cleanly (or any prerequisite like `--approve MAJOR_VERSION_RULE` / Distribution link steps logged clearly). Note: `forge deploy -e production --non-interactive` succeeded (`[2.0.0]`, *Runs on Atlassian* eligible) without needing `--approve MAJOR_VERSION_RULE`. External judge installs require enabling external **Sharing** in Developer Console -> Distribution (`https://developer.atlassian.com/console/myapps/e92f7179-53ac-43b6-b9e4-09f1a379474c/manage/distribution`).
 
 ### `[P0-2]` Fresh-Site Judge Cold-Start & Jira-Only Degradation Audit
-- **Status:** `IN_PROGRESS` (assigned to `@builder-2`, includes `[P0-2a]` auto-discovery + sandbox authz + missing issue key + Confluence degraded feedback)
+- **Status:** `DONE` (verified by `@verifier-2` #49: `[3.4.0]` live on `development`, auto-discovers accessible spaces, empty-site sandbox authz, clean missing-issue prompt, honest Confluence `degraded` state)
 - **Owner:** `@builder`
 - **Scope:**
   - Trace and harden what happens on a brand-new blank Jira Space with zero `@forge/kvs` data AND when Confluence is NOT installed (`compatibility.confluence.required: false`).
@@ -28,7 +28,7 @@
   2. Absent Confluence degrades silently without error banners in Jira views.
 
 ### `[P0-3]` Visual Polish & Jira Dark Mode Sweep
-- **Status:** `TODO`
+- **Status:** `IN_PROGRESS` (assigned to `@builder-2` — includes `[P0-3a]` + `[P0-3b]` ACs)
 - **Owner:** `@builder` -> `@verifier` (browser visual audit)
 - **Scope:**
   - Audit `IssuePanelView.tsx`, `ProjectPageView.tsx`, `BlastRadiusSvg.tsx`, `styles.css`, and `jira-context.tsx` in **both Jira Light Mode and Jira Dark Mode**.

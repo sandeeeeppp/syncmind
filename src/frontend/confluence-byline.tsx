@@ -33,6 +33,7 @@ interface ConfluenceBylineSummary {
   issue_statuses?: LinkedIssueStatus[];
   updated_at: string | null;
   degraded: boolean;
+  sync_reason?: string;
   status_label: string;
 }
 
@@ -88,7 +89,13 @@ const ConfluenceBylineApp = () => {
       });
       setData(res);
       setLinkInput('');
-      setNotice(`Synced Confluence Spec v${res.version} (${res.content_hash}) to Content Property.`);
+      if (res.degraded) {
+        setNotice(
+          `Saved local SyncMind metadata v${res.version} (${res.content_hash}); Confluence Content Property unavailable (${res.sync_reason ?? 'read-only fallback mode'}).`
+        );
+      } else {
+        setNotice(`Synced Confluence Spec v${res.version} (${res.content_hash}) to Content Property.`);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to sync spec metadata');
     } finally {
@@ -152,7 +159,10 @@ const ConfluenceBylineApp = () => {
       )}
 
       {notice && (
-        <SectionMessage appearance="success" title="Spec Synced">
+        <SectionMessage
+          appearance={data.degraded ? 'warning' : 'success'}
+          title={data.degraded ? 'Local Fallback Saved' : 'Spec Synced'}
+        >
           <Text>{notice}</Text>
         </SectionMessage>
       )}

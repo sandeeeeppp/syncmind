@@ -1052,6 +1052,7 @@ export class SyncMindService {
       }),
       updated_at: stored?.updated_at ?? linkProp.value?.updated_at ?? null,
       degraded: specProp.degraded,
+      sync_reason: specProp.reason,
       status_label: isTracked ? `Tracked ADR v${version}` : 'Ready to Sync'
     };
   }
@@ -1090,8 +1091,13 @@ export class SyncMindService {
     };
 
     await this.repo.saveConfluenceSpecMeta(meta);
-    await this.atlassian.syncConfluenceSpecMetaProperty(meta, { authMode: 'user' });
-    return this.getConfluenceBylineSummary(pageId);
+    const syncResult = await this.atlassian.syncConfluenceSpecMetaProperty(meta, { authMode: 'user' });
+    const summary = await this.getConfluenceBylineSummary(pageId);
+    return {
+      ...summary,
+      degraded: summary.degraded || syncResult.degraded,
+      sync_reason: syncResult.reason ?? summary.sync_reason
+    };
   }
 
   async getIssuePanelSnapshot(issueKey: string): Promise<{

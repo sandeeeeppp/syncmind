@@ -172,20 +172,37 @@ export function createUiResolver(
     return { issue_key: issueKey, autopsy, state: saved, preview: false };
   });
 
+  resolver.define('getAccessibleProjects', async () => {
+    if (atlassian.listAccessibleProjects) {
+      const projects = await atlassian.listAccessibleProjects(25);
+      return { projects };
+    }
+    await atlassian.assertUserPermission({}, ['BROWSE_PROJECTS']);
+    return { projects: [] };
+  });
+
   resolver.define('getProjectDashboardData', async (req) => {
     const projectKey = assertValidProjectKey(
-      String(req.payload?.projectKey ?? req.context?.extension?.project?.key ?? 'SYNC')
+      String(req.payload?.projectKey ?? req.context?.extension?.project?.key ?? '')
     );
     await atlassian.assertUserPermission({ projectKey }, ['BROWSE_PROJECTS']);
     return service.getProjectDashboard(projectKey);
   });
 
   resolver.define('runSandboxSimulation', async (req) => {
-    const rawProjectKey = String(
-      req.payload?.projectKey ?? req.context?.extension?.project?.key ?? 'SYNC'
-    );
+    const rawProjectKey =
+      String(
+        req.payload?.projectKey ?? req.context?.extension?.project?.key ?? 'SANDBOX'
+      ).trim() || 'SANDBOX';
     const projectKey = assertValidProjectKey(rawProjectKey);
-    await atlassian.assertUserPermission({ projectKey }, ['BROWSE_PROJECTS']);
+    const hasBrowse = await atlassian.hasUserPermission({}, ['BROWSE_PROJECTS']);
+    if (!hasBrowse) {
+      // Allow authenticated Jira user on a brand-new 0-project site (where BROWSE_PROJECTS has no project yet)
+      const projects = atlassian.listAccessibleProjects ? await atlassian.listAccessibleProjects(1) : null;
+      if (!projects || projects.length > 0) {
+        await atlassian.assertUserPermission({}, ['BROWSE_PROJECTS']);
+      }
+    }
     return runFourEpochSandbox(projectKey);
   });
 

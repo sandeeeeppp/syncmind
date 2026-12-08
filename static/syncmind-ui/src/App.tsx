@@ -32,7 +32,7 @@ export const App: React.FC = () => {
 
   const moduleKey = ctx.moduleKey ?? '';
   if (moduleKey.includes('project-page') || moduleKey.includes('global-page')) {
-    const projectKey = ctx.extension?.project?.key ?? 'SYNC';
+    const projectKey = ctx.extension?.project?.key ?? '';
     return (
       <ProjectPageView
         projectKey={projectKey}
@@ -41,7 +41,17 @@ export const App: React.FC = () => {
     );
   }
 
-  const issueKey = ctx.extension?.issue?.key ?? 'SYNC-101';
+  const issueKey = ctx.extension?.issue?.key;
+  if (!issueKey) {
+    return (
+      <div className="sm-shell">
+        <div className="sm-card sm-card-white">
+          <div className="sm-card-title">SyncMind Working Memory &amp; Audit</div>
+          <p className="sm-subtitle">Open a Jira issue to inspect SyncMind.</p>
+        </div>
+      </div>
+    );
+  }
   return <IssuePanelView issueKey={issueKey} />;
 };
 
