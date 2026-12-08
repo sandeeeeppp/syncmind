@@ -8,17 +8,17 @@
 ## Seed Tickets
 
 ### `[P0-1]` Production Environment Readiness (`forge deploy -e production`)
-- **Status:** `TODO`
+- **Status:** `DONE` (verified by `@verifier-2` #45: `[2.0.0]` deployed to `production`, *Runs on Atlassian* eligible, `0` hardcoded `development` leaks)
 - **Owner:** `@builder` (after `@researcher` audit)
 - **Scope:**
   - Verify whether any hardcoded `development` assumptions exist across `manifest.yml`, `src/**`, `static/syncmind-ui/**`, `README.md`, `JUDGES.md`.
   - Check `forge deploy -e production --non-interactive` & `forge eligibility -e production --non-interactive` readiness (without breaking the live `development` installation on `one-atlas-gpnz.atlassian.net`).
 - **Acceptance Criteria:**
   1. Zero hardcoded environment bugs in app code/UI/docs.
-  2. Documented `forge deploy -e production` + `forge eligibility -e production` check passes cleanly (or any prerequisite like `--approve MAJOR_VERSION_RULE` / Distribution link steps logged clearly).
+  2. Documented `forge deploy -e production` + `forge eligibility -e production` check passes cleanly (or any prerequisite like `--approve MAJOR_VERSION_RULE` / Distribution link steps logged clearly). Note: `forge deploy -e production --non-interactive` succeeded (`[2.0.0]`, *Runs on Atlassian* eligible) without needing `--approve MAJOR_VERSION_RULE`. External judge installs require enabling external **Sharing** in Developer Console -> Distribution (`https://developer.atlassian.com/console/myapps/e92f7179-53ac-43b6-b9e4-09f1a379474c/manage/distribution`).
 
 ### `[P0-2]` Fresh-Site Judge Cold-Start & Jira-Only Degradation Audit
-- **Status:** `TODO`
+- **Status:** `IN_PROGRESS` (assigned to `@builder-2`, includes `[P0-2a]` auto-discovery + sandbox authz + missing issue key + Confluence degraded feedback)
 - **Owner:** `@builder`
 - **Scope:**
   - Trace and harden what happens on a brand-new blank Jira Space with zero `@forge/kvs` data AND when Confluence is NOT installed (`compatibility.confluence.required: false`).

@@ -51,7 +51,8 @@ npm run typecheck                           # TypeScript check (root)
 npm test                                    # Run Vitest unit & integration suite
 npm run build:ui                            # Typecheck + build Custom UI (static/syncmind-ui/dist)
 forge lint --non-interactive                # Validate Forge manifest & handlers
-forge eligibility -e development --non-interactive
+forge eligibility -e production --non-interactive
+forge deploy -e production --non-interactive
 ```
 
 See [JUDGES.md](./JUDGES.md) for the 30-second interactive walkthrough and Atlassian Admin `rovo:mcp` enablement steps.
