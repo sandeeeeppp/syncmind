@@ -190,7 +190,7 @@ export function retrieveWithBm25Rrf(
   byPriority.forEach((a, idx) => rankPriority.set(a.id, idx + 1));
 
   const classifyTier = (atom: MemoryAtom): PriorityTier => {
-    if (atom.status === 'DO_NOT_RETRY') return 1;
+    if (atom.status === 'DO_NOT_RETRY' || atom.kind === 'NEGATIVE_KNOWLEDGE') return 1;
     const isConstraintOrDecision =
       atom.kind === 'CONTRACT' || atom.kind === 'DECISION' || atom.tier === 'CORE';
     if (isConstraintOrDecision && matchesFilesOrSymbols(atom, filesTouched, focusSymbols)) {

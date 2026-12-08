@@ -5,6 +5,7 @@ import {
   evaluateConfidenceReceipt,
   formatClock,
   isLeaseExpired,
+  maskLeaseToken,
   reconcileMemoryBatch
 } from '../kernel';
 import { runFourEpochSandbox } from '../service/sandbox';
@@ -173,7 +174,12 @@ export function createUiResolver(
         String(req.payload?.fromStatus ?? 'Done'),
         String(req.payload?.toStatus ?? state.issue_status ?? 'Reopened')
       );
-      return { issue_key: issueKey, autopsy, state, preview: true };
+      return {
+        issue_key: issueKey,
+        autopsy,
+        state: { ...state, lease: maskLeaseToken(state.lease) },
+        preview: true
+      };
     }
     const { state: saved, result: autopsy } = await repo.updateIssueState(issueKey, (state) => {
       const nextAutopsy = buildReopenAutopsy(
@@ -191,7 +197,12 @@ export function createUiResolver(
         result: nextAutopsy
       };
     });
-    return { issue_key: issueKey, autopsy, state: saved, preview: false };
+    return {
+      issue_key: issueKey,
+      autopsy,
+      state: { ...saved, lease: maskLeaseToken(saved.lease) },
+      preview: false
+    };
   });
 
   resolver.define('getAccessibleProjects', async () => {

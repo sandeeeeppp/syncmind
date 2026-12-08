@@ -1,4 +1,64 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+
+const kvsSim = vi.hoisted(() => {
+  const kvMap = new Map<string, string>();
+  const getDelay = { ms: 4 };
+  return {
+    kvMap,
+    getDelay,
+    reset() {
+      kvMap.clear();
+      getDelay.ms = 4;
+    }
+  };
+});
+
+vi.mock('@forge/kvs', () => ({
+  kvs: {
+    async get<T>(key: string): Promise<T | undefined> {
+      if (kvsSim.getDelay.ms > 0) {
+        await new Promise((r) => setTimeout(r, kvsSim.getDelay.ms));
+      }
+      const raw = kvsSim.kvMap.get(key);
+      return raw === undefined ? undefined : (JSON.parse(raw) as T);
+    },
+    async set(key: string, value: unknown, options?: { keyPolicy?: string }) {
+      // Atomic check-and-insert for FAIL_IF_EXISTS before any await!
+      if (options?.keyPolicy === 'FAIL_IF_EXISTS' && kvsSim.kvMap.has(key)) {
+        const err = new Error('Key already exists') as Error & {
+          code?: string;
+          responseDetails?: { status?: number };
+        };
+        err.code = 'KEY_ALREADY_EXISTS';
+        err.responseDetails = { status: 409 };
+        throw err;
+      }
+      kvsSim.kvMap.set(key, JSON.stringify(value));
+    },
+    async delete(key: string) {
+      kvsSim.kvMap.delete(key);
+    },
+    query: vi.fn(),
+    transact() {
+      const ops: Array<{ key: string; value: unknown }> = [];
+      return {
+        set(key: string, value: unknown) {
+          ops.push({ key, value });
+          return this;
+        },
+        async execute() {
+          for (const op of ops) {
+            kvsSim.kvMap.set(op.key, JSON.stringify(op.value));
+          }
+        }
+      };
+    }
+  },
+  WhereConditions: {
+    beginsWith: (p: string) => ({ beginsWith: p })
+  }
+}));
+
 import {
   acquireLeaseAction,
   checkpointAction,
@@ -29,6 +89,7 @@ import {
 import { SyncMindService } from '../src/service/syncmind-service';
 import {
   createBlankIssueState,
+  ForgeKvsStore,
   MAX_KVS_VALUE_BYTES,
   MemoryKvsStore,
   OptimisticLockError,
@@ -909,5 +970,355 @@ describe('Adversarial 6: Simultaneous Jira AC edit (J bump) + stale agent checkp
         { maxRetries: 2 }
       )
     ).rejects.toBeInstanceOf(OptimisticLockError);
+  });
+});
+
+describe('Adversarial 7: Deep Audit Hardening (Clause Polarity, Cross-Kind, Compacted Tokens, Evidence Overflow, ForgeKvsStore Lock CAS)', () => {
+  it('catches multi-clause negation parity traps, remove/keep contradictions, asymmetric lengths, and cross-kind DO_NOT_RETRY clashes', () => {
+    // Remove vs Keep contradiction
+    expect(
+      detectPolarityConflict('Keep hash tags for Redis keys', 'Remove hash tags for Redis keys').conflict
+    ).toBe(true);
+    expect(
+      detectPolarityConflict('Keep hash tags for Redis keys', 'Do not remove hash tags for Redis keys').conflict
+    ).toBe(false);
+
+    // Multi-clause even-negation parity trap ("Do not use X and do not use Y" vs "Use X")
+    expect(
+      detectPolarityConflict('Use Redis cluster for sessions', 'Do not use Redis and do not use Memcached').conflict
+    ).toBe(true);
+    expect(
+      detectPolarityConflict('Use Postgres for sessions', 'Never use Redis cluster; use Postgres for sessions').conflict
+    ).toBe(false);
+    expect(
+      detectPolarityConflict('Use Redis cluster', 'Never use Redis cluster; use Postgres for sessions').conflict
+    ).toBe(true);
+
+    // Attribute antonym + negator trap ("Never store unencrypted tokens or plaintext secrets" vs "Store unencrypted tokens")
+    expect(
+      detectPolarityConflict(
+        'Never store unencrypted tokens or plaintext secrets',
+        'Store unencrypted tokens'
+      ).conflict
+    ).toBe(true);
+    expect(
+      detectPolarityConflict('Avoid storing tokens in plaintext', 'Encrypt tokens at rest').conflict
+    ).toBe(false);
+
+    // Asymmetric short negation on same (scope, symbol)
+    const longShort = reconcileMemoryBatch(
+      [
+        ...reconcileMemoryBatch(
+          [],
+          [
+            {
+              kind: 'DECISION',
+              symbol: 'redis.cluster',
+              scope: 'src/redis.ts',
+              statement: 'Use Redis cluster with hash tags and pipelining across multiple shards in production'
+            }
+          ],
+          PASSPORT_A,
+          { J: 1, C: 0, A: 1 }
+        ).atoms
+      ],
+      [
+        {
+          kind: 'DECISION',
+          symbol: 'redis.cluster',
+          scope: 'src/redis.ts',
+          statement: 'Do not use Redis'
+        }
+      ],
+      PASSPORT_B,
+      { J: 1, C: 0, A: 2 }
+    );
+    expect(longShort.events[0].op).toBe('CONFLICT');
+
+    // Cross-kind contradiction without supersedes_id: CONTRACT contradicting DO_NOT_RETRY on same (scope, symbol)
+    const dnr = reconcileMemoryBatch(
+      [],
+      [
+        {
+          kind: 'NEGATIVE_KNOWLEDGE',
+          symbol: 'redis.scan',
+          scope: 'src/redis.ts',
+          statement: 'Do not run KEYS * on Redis cluster',
+          failure_reason: 'CROSSSLOT'
+        }
+      ],
+      PASSPORT_A,
+      { J: 1, C: 0, A: 1 }
+    );
+    const crossKind = reconcileMemoryBatch(
+      dnr.atoms,
+      [
+        {
+          kind: 'CONTRACT',
+          symbol: 'redis.scan',
+          scope: 'src/redis.ts',
+          statement: 'Always run KEYS * on Redis cluster'
+        }
+      ],
+      PASSPORT_B,
+      { J: 1, C: 0, A: 2 }
+    );
+    expect(crossKind.events[0].op).toBe('CONFLICT');
+    expect(crossKind.atoms.find((a) => a.status === 'DO_NOT_RETRY')).toBeDefined();
+
+    // Post-compaction empty tokens[] still deduplicates DO_NOT_RETRY & increments failure_count
+    const compactedDnr = dnr.atoms.map((a) => ({ ...a, tokens: [] }));
+    const repeatedDnr = reconcileMemoryBatch(
+      compactedDnr,
+      [
+        {
+          kind: 'NEGATIVE_KNOWLEDGE',
+          symbol: 'redis.scan',
+          scope: 'src/redis.ts',
+          statement: 'Do not run KEYS * on Redis cluster',
+          failure_reason: 'CROSSSLOT'
+        }
+      ],
+      PASSPORT_B,
+      { J: 1, C: 0, A: 2 }
+    );
+    expect(repeatedDnr.events[0].op).toBe('UPDATE');
+    expect(repeatedDnr.atoms).toHaveLength(1);
+    expect(repeatedDnr.atoms[0].failure_count).toBe(2);
+  });
+
+  it('resolves dangling conflict siblings and _conflict_ drift flags when superseded cleanly so submitEvidence reaches PASS', async () => {
+    const store = new MemoryKvsStore();
+    const repo = new SyncMindRepository(store);
+    const svc = new SyncMindService(repo, new AdversarialAtlassianClient());
+
+    const lease = await svc.acquireLease({ issueKey: 'SYNC-90', intent: 'Resolve conflict', passport: PASSPORT_A });
+    const cp1 = await svc.checkpoint({
+      issueKey: 'SYNC-90',
+      summary: 'Initial decision',
+      nextStep: 'Check',
+      leaseToken: lease.lease.token,
+      passport: PASSPORT_A,
+      atoms: [{ kind: 'DECISION', symbol: 'redis.mode', scope: 'src/redis.ts', statement: 'Use Redis cluster for sessions' }]
+    });
+    const origId = cp1.status === 'CHECKPOINT_RECORDED' ? cp1.reconciliations[0].atom_id : '';
+
+    await svc.checkpoint({
+      issueKey: 'SYNC-90',
+      summary: 'Contradiction',
+      nextStep: 'Resolve',
+      leaseToken: lease.lease.token,
+      passport: PASSPORT_A,
+      atoms: [{ kind: 'DECISION', symbol: 'redis.mode', scope: 'src/redis.ts', statement: 'Do NOT use Redis cluster for sessions' }]
+    });
+
+    // Resolve via supersedes_id
+    await svc.checkpoint({
+      issueKey: 'SYNC-90',
+      summary: 'Resolved in favor of Postgres',
+      nextStep: 'Submit evidence',
+      leaseToken: lease.lease.token,
+      passport: PASSPORT_A,
+      atoms: [
+        {
+          kind: 'DECISION',
+          symbol: 'redis.mode',
+          scope: 'src/redis.ts',
+          statement: 'Do NOT use Redis cluster for sessions; use Postgres',
+          supersedes_id: origId
+        }
+      ]
+    });
+
+    const afterResolve = (await repo.getIssueState('SYNC-90'))!;
+    expect(afterResolve.atoms.filter((a) => a.status === 'ACTIVE')).toHaveLength(1);
+    expect(afterResolve.drift_flags.every((f) => f.resolved)).toBe(true);
+
+    const ev = await svc.submitEvidence({
+      issueKey: 'SYNC-90',
+      leaseToken: lease.lease.token,
+      passport: PASSPORT_A,
+      observedClock: afterResolve.clock,
+      evidence: [
+        { ac_id: 'AC-1', claim: 'Verified', artifact_ref: 'tests/a.ts#1', test_result: 'PASS', confidence: 0.95 },
+        { ac_id: 'AC-2', claim: 'Verified', artifact_ref: 'tests/b.ts#1', test_result: 'PASS', confidence: 0.95 }
+      ]
+    });
+    expect(ev.status).toBe('EVIDENCE_RECORDED');
+    if (ev.status === 'EVIDENCE_RECORDED') {
+      expect(ev.confidence_receipt.verdict).toBe('PASS');
+    }
+  });
+
+  it('handles null confidence, JSON-quoted filesTouched string, snake_case aliases, and empty sessionId in actions.ts', async () => {
+    const store = new MemoryKvsStore();
+    const repo = new SyncMindRepository(store);
+    const svc = new SyncMindService(repo, new AdversarialAtlassianClient());
+
+    const lease = await acquireLeaseAction(
+      { issue_key: 'SYNC-91', intent: 'Aliases', ttl_seconds: '300', client: 'cursor', model: 'm', sessionId: '' },
+      { accountId: 'acc-alias' },
+      svc
+    );
+    expect(lease.lease.holder.session_id).toBe('acc-alias');
+
+    const cp = await checkpointAction(
+      {
+        issue_key: 'SYNC-91',
+        summary: 'Quoted comma string',
+        next_step: 'Evidence',
+        filesTouchedJson: '"src/a.ts, src/b.ts"',
+        lease_token: lease.lease.token,
+        client: 'cursor',
+        model: 'm',
+        sessionId: ''
+      },
+      { accountId: 'acc-alias' },
+      svc
+    );
+    expect(cp.status).toBe('CHECKPOINT_RECORDED');
+
+    const ev = await submitEvidenceAction(
+      {
+        issue_key: 'SYNC-91',
+        evidence_json: JSON.stringify([
+          { ac_id: 'AC-1', claim: 'Ok', artifact_ref: 't#1', testResult: 'pass', confidence: null },
+          { ac_id: 'AC-2', claim: 'Ok', artifact_ref: 't#2', testResult: 'pass', confidence: '' }
+        ]),
+        lease_token: lease.lease.token,
+        client: 'cursor',
+        model: 'm',
+        sessionId: ''
+      },
+      { accountId: 'acc-alias' },
+      svc
+    );
+    expect(ev.status).toBe('EVIDENCE_RECORDED');
+    if (ev.status === 'EVIDENCE_RECORDED') {
+      // Null/empty confidence must default to 0.85 (VERIFIED), never 0 (PARTIAL)!
+      expect(ev.confidence_receipt.verdict).toBe('PASS');
+      expect(ev.confidence_receipt.coverage_score).toBe(100);
+    }
+  });
+
+  it('compacts core_summary in compileRoleLens when needed to retain multiple Tier-1 DO_NOT_RETRY entries and prunes 250 KiB evidence without losing DO_NOT_RETRY', async () => {
+    const state = createBlankIssueState('SYNC-92', 'Very detailed summary title for testing Tier-1 summary compaction behavior under tight budgets');
+    state.atoms = [
+      {
+        id: 'dnr_a',
+        kind: 'NEGATIVE_KNOWLEDGE',
+        symbol: 's.one',
+        scope: 'a.ts',
+        normalized_key: 's.one::a.ts',
+        statement: 'Avoid un-tagged scan',
+        tokens: ['avoid', 'scan'],
+        valid_at: '2026-12-08T10:00:00.000Z',
+        invalid_at: null,
+        ingested_at: '2026-12-08T10:00:00.000Z',
+        status: 'DO_NOT_RETRY',
+        tier: 'CORE',
+        passport: PASSPORT_A,
+        clock: { J: 1, C: 0, A: 1 },
+        failure_reason: 'CROSSSLOT failure',
+        failure_count: 1
+      },
+      {
+        id: 'dnr_b',
+        kind: 'NEGATIVE_KNOWLEDGE',
+        symbol: 's.two',
+        scope: 'b.ts',
+        normalized_key: 's.two::b.ts',
+        statement: 'Avoid none JWT alg',
+        tokens: ['avoid', 'jwt'],
+        valid_at: '2026-12-08T10:00:00.000Z',
+        invalid_at: null,
+        ingested_at: '2026-12-08T10:00:00.000Z',
+        status: 'DO_NOT_RETRY',
+        tier: 'CORE',
+        passport: PASSPORT_A,
+        clock: { J: 1, C: 0, A: 1 },
+        failure_reason: 'Auth bypass',
+        failure_count: 1
+      }
+    ];
+
+    // Pick a budget tight enough that fullSummary + 2 entries overflows, while compactSummary + 2 entries fits
+    const tightLens = compileRoleLens(state, { role: 'implementer', format: 'json', tokenBudget: 115 });
+    expect(tightLens.estimated_tokens).toBeLessThanOrEqual(115);
+    expect((tightLens.sections.do_not_retry_guardrails as unknown[]).length).toBe(2);
+
+    // 260 KiB bloated evidence (10 items x 26 KiB) + 2 DO_NOT_RETRY atoms must fit <= 240 KiB and preserve both DO_NOT_RETRY!
+    const store = new MemoryKvsStore();
+    const repo = new SyncMindRepository(store);
+    for (let i = 0; i < 10; i++) {
+      state.evidence.push({
+        ac_id: `AC-${i + 1}`,
+        claim: `Huge evidence payload ${i} ` + 'Z'.repeat(26_000),
+        artifact_ref: `ci/run-${i}`,
+        test_result: 'PASS',
+        confidence: 0.95
+      });
+    }
+    const saved = await repo.saveIssueState(state);
+    expect(store.byteSizeOf('sm:issue:SYNC:SYNC-92')).toBeLessThanOrEqual(MAX_KVS_VALUE_BYTES);
+    expect(saved.atoms.filter((a) => a.status === 'DO_NOT_RETRY')).toHaveLength(2);
+  });
+
+  it('prevents concurrent lost updates and double-applied checkpoints on ForgeKvsStore via FAIL_IF_EXISTS lock CAS', async () => {
+    kvsSim.reset();
+    const forgeStore = new ForgeKvsStore();
+    const repo = new SyncMindRepository(forgeStore);
+    const svc = new SyncMindService(repo, new AdversarialAtlassianClient());
+
+    const lease = await svc.acquireLease({
+      issueKey: 'SYNC-93',
+      intent: 'ForgeKvsStore concurrent race',
+      passport: PASSPORT_A
+    });
+
+    const [trig, cp1, cp2] = await Promise.all([
+      svc.handleJiraIssueUpdatedEvent({
+        issue: {
+          key: 'SYNC-93',
+          fields: {
+            summary: 'Concurrent Forge KVS ticket',
+            status: { name: 'In Progress' },
+            description: '- AC-1: Lock check\n- AC-2: DNR check\n- AC-3: Concurrent AC'
+          }
+        },
+        changelog: { items: [{ field: 'description', fromString: '2 ACs', toString: '3 ACs' }] }
+      }),
+      svc.checkpoint({
+        issueKey: 'SYNC-93',
+        summary: 'Checkpoint A',
+        filesTouched: ['src/a.ts'],
+        nextStep: 'Next A',
+        leaseToken: lease.lease.token,
+        passport: PASSPORT_A,
+        atoms: [{ kind: 'DECISION', symbol: 'sym.a', scope: 'src/a.ts', statement: 'Decision A' }]
+      }),
+      svc.checkpoint({
+        issueKey: 'SYNC-93',
+        summary: 'Checkpoint B',
+        filesTouched: ['src/b.ts'],
+        nextStep: 'Next B',
+        leaseToken: lease.lease.token,
+        passport: PASSPORT_A,
+        atoms: [{ kind: 'DECISION', symbol: 'sym.b', scope: 'src/b.ts', statement: 'Decision B' }]
+      })
+    ]);
+
+    expect(trig.skipped).toBe(false);
+    expect(cp1.status).toBe('CHECKPOINT_RECORDED');
+    expect(cp2.status).toBe('CHECKPOINT_RECORDED');
+
+    const finalState = (await repo.getIssueState('SYNC-93'))!;
+    expect(finalState.clock).toEqual({ J: 2, C: 0, A: 2 });
+    expect(finalState.acceptance_criteria).toHaveLength(3);
+    expect(finalState.checkpoints).toHaveLength(2);
+    expect(finalState.atoms.some((a) => a.symbol === 'sym.a')).toBe(true);
+    expect(finalState.atoms.some((a) => a.symbol === 'sym.b')).toBe(true);
+    expect(finalState.revision).toBe(4);
+    expect(kvsSim.kvMap.has('sm:lock:sm:issue:SYNC:SYNC-93')).toBe(false);
   });
 });

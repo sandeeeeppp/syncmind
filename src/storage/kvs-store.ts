@@ -118,6 +118,72 @@ export class ForgeKvsStore implements KeyValueStore {
       await tx.execute();
     }
   }
+
+  async transactCompareAndSet(
+    primaryKey: string,
+    expectedRevision: number,
+    items: Array<{ key: string; value: unknown }>
+  ): Promise<void> {
+    for (const item of items) {
+      assertWithinKvsBudget(item.key, item.value);
+    }
+    const { kvs } = await this.getKvs();
+    const lockKey = `sm:lock:${primaryKey}`;
+    const lockOwner = crypto.randomBytes(8).toString('hex');
+
+    try {
+      await kvs.set(
+        lockKey,
+        { owner: lockOwner, expiresAt: Date.now() + 10_000 },
+        { keyPolicy: 'FAIL_IF_EXISTS', ttl: { value: 1, unit: 'MINUTES' } }
+      );
+    } catch (err) {
+      const e = err as { code?: string; message?: string; responseDetails?: { status?: number } };
+      const status = e?.responseDetails?.status;
+      const codeStr = String(e?.code ?? '');
+      const msgStr = String(e?.message ?? '');
+      const isLockContention =
+        status === 409 ||
+        status === 412 ||
+        status === 400 ||
+        /exist|already|conflict|condition/i.test(`${codeStr} ${msgStr}`);
+      if (!isLockContention) {
+        throw err;
+      }
+      try {
+        const existingLock = await kvs.get<{ expiresAt?: number }>(lockKey);
+        if (
+          existingLock &&
+          typeof existingLock.expiresAt === 'number' &&
+          Date.now() > existingLock.expiresAt
+        ) {
+          await kvs.delete(lockKey);
+        }
+      } catch {
+        // Ignore stale-lock probe errors
+      }
+      throw new OptimisticLockError(
+        `Concurrent write lock active on "${primaryKey}" (${codeStr || status || 'conflict'}).`
+      );
+    }
+
+    try {
+      const latest = await kvs.get<{ revision?: number }>(primaryKey);
+      const actualRev = latest?.revision ?? 0;
+      if ((latest && actualRev !== expectedRevision) || (!latest && expectedRevision !== 0)) {
+        throw new OptimisticLockError(
+          `Optimistic lock collision on "${primaryKey}" (expected revision ${expectedRevision}, actual ${actualRev}).`
+        );
+      }
+      await this.transactSetMany(items);
+    } finally {
+      try {
+        await kvs.delete(lockKey);
+      } catch {
+        // TTL guarantees cleanup even if delete fails
+      }
+    }
+  }
 }
 
 /**
@@ -289,7 +355,11 @@ function enforceIssueStateBudget(
   // Stage 2: Compact bounded history buffers
   if (jsonByteSize(state) > SOFT_KVS_VALUE_BYTES) {
     state.processed_event_hashes = state.processed_event_hashes.slice(-32);
-    state.shadow_verdicts = state.shadow_verdicts.slice(-10);
+    state.shadow_verdicts = state.shadow_verdicts.slice(-10).map((sv) => ({
+      ...sv,
+      ac_matrix: sv.ac_matrix?.slice(0, 20) ?? [],
+      summary: String(sv.summary ?? '').slice(0, 512)
+    }));
     state.reopen_autopsies = state.reopen_autopsies.slice(-8);
 
     // Drop resolved drift flags first, keeping unresolved ones
@@ -298,17 +368,21 @@ function enforceIssueStateBudget(
     if (resolvedFlags.length > 8) {
       state.drift_flags = [...unresolvedFlags, ...resolvedFlags.slice(-8)];
     }
-    if (jsonByteSize(state) > SOFT_KVS_VALUE_BYTES && state.drift_flags.length > 16) {
-      state.drift_flags = state.drift_flags.slice(-16);
+    if (jsonByteSize(state) > SOFT_KVS_VALUE_BYTES) {
+      state.drift_flags = state.drift_flags.slice(-16).map((f) => ({
+        ...f,
+        reason: String(f.reason ?? '').slice(0, 512)
+      }));
     }
 
-    // Compact checkpoints progressively (reconciliations -> summaries -> count)
+    // Compact checkpoints progressively (reconciliations -> summaries/next_step -> count)
     if (jsonByteSize(state) > SOFT_KVS_VALUE_BYTES) {
       state.checkpoints = state.checkpoints.slice(-25).map((cp, idx, arr) => ({
         ...cp,
         reconciliations: idx >= arr.length - 5 ? cp.reconciliations.slice(-12) : [],
-        summary: cp.summary.slice(0, 1000),
-        files_touched: cp.files_touched.slice(0, 20)
+        summary: String(cp.summary ?? '').slice(0, 1000),
+        next_step: String(cp.next_step ?? '').slice(0, 400),
+        files_touched: (cp.files_touched ?? []).slice(0, 20).map((f) => String(f).slice(0, 200))
       }));
     }
     for (const keepCount of [10, 5, 2, 1]) {
@@ -328,16 +402,25 @@ function enforceIssueStateBudget(
     state.archival_count = (state.archival_count ?? 0) + 1;
   }
 
-  // Stage 4: Trim excess neighbors & redundant evidence (keep newest per ac_id)
+  // Stage 4: Trim excess neighbors & compact/dedupe evidence (regardless of array length!)
   if (jsonByteSize(state) > SOFT_KVS_VALUE_BYTES) {
     state.neighbors = [
       ...state.neighbors.filter((n) => n.hop === 1).slice(0, 8),
       ...state.neighbors.filter((n) => n.hop === 2).slice(0, 4)
-    ];
-    if (state.evidence.length > 12) {
+    ].map((n) => ({
+      ...n,
+      title: String(n.title ?? '').slice(0, 160),
+      summary: n.summary ? String(n.summary).slice(0, 200) : undefined
+    }));
+    if (state.evidence.length > 0) {
       const latestByAc = new Map<string, (typeof state.evidence)[number]>();
       for (const ev of state.evidence) {
-        latestByAc.set(ev.ac_id.toUpperCase(), ev);
+        latestByAc.set(String(ev.ac_id ?? '').toUpperCase(), {
+          ...ev,
+          claim: String(ev.claim ?? '').slice(0, 512),
+          artifact_ref: String(ev.artifact_ref ?? '').slice(0, 256),
+          test_command: ev.test_command ? String(ev.test_command).slice(0, 200) : undefined
+        });
       }
       state.evidence = Array.from(latestByAc.values());
     }
@@ -352,16 +435,72 @@ function enforceIssueStateBudget(
     state.archival_count = (state.archival_count ?? 0) + 1;
   }
 
-  // Stage 6: Compact redundant precomputed token arrays & secondary receipts (preserves ALL DO_NOT_RETRY!)
+  // Stage 6: Aggressively compact ALL non-DO_NOT_RETRY fields before touching DO_NOT_RETRY entries
   if (jsonByteSize(state) > SOFT_KVS_VALUE_BYTES) {
     state.atoms = state.atoms.map((a) => ({ ...a, tokens: [] }));
-    state.shadow_verdicts = state.shadow_verdicts.slice(-2);
-    state.reopen_autopsies = state.reopen_autopsies.slice(-2);
-    state.checkpoints = state.checkpoints.slice(-1);
-    state.drift_flags = state.drift_flags.slice(-6);
+    state.shadow_verdicts = state.shadow_verdicts.slice(-1).map((sv) => ({
+      ...sv,
+      ac_matrix: [],
+      summary: String(sv.summary ?? '').slice(0, 256)
+    }));
+    state.reopen_autopsies = state.reopen_autopsies.slice(-1);
+    state.checkpoints = state.checkpoints.slice(-1).map((cp) => ({
+      ...cp,
+      reconciliations: [],
+      summary: String(cp.summary ?? '').slice(0, 256),
+      next_step: String(cp.next_step ?? '').slice(0, 160),
+      files_touched: (cp.files_touched ?? []).slice(0, 5)
+    }));
+    state.drift_flags = state.drift_flags.slice(-6).map((f) => ({
+      ...f,
+      reason: String(f.reason ?? '').slice(0, 200)
+    }));
+    state.evidence = state.evidence.slice(-24).map((ev) => ({
+      ...ev,
+      claim: String(ev.claim ?? '').slice(0, 160),
+      artifact_ref: String(ev.artifact_ref ?? '').slice(0, 128),
+      test_command: undefined
+    }));
+    if (state.last_receipt) {
+      state.last_receipt = {
+        ...state.last_receipt,
+        summary: String(state.last_receipt.summary ?? '').slice(0, 256),
+        ac_matrix: state.last_receipt.ac_matrix.slice(0, 25).map((row) => ({
+          ...row,
+          requirement: String(row.requirement ?? '').slice(0, 128),
+          evidence_refs: row.evidence_refs.slice(0, 2).map((r) => String(r).slice(0, 128))
+        }))
+      };
+    }
+    state.acceptance_criteria = state.acceptance_criteria.slice(0, 30).map((ac) => ({
+      ...ac,
+      text: String(ac.text ?? '').slice(0, 256)
+    }));
+    state.issue_summary = String(state.issue_summary ?? '').slice(0, 512);
   }
 
-  // Stage 7: Only if DO_NOT_RETRY entries alone still exceed budget, compact oversized fields first, then oldest
+  // Stage 6b: Drop secondary logs completely if still over soft budget while preserving ALL DO_NOT_RETRY
+  if (jsonByteSize(state) > SOFT_KVS_VALUE_BYTES) {
+    state.shadow_verdicts = [];
+    state.reopen_autopsies = [];
+    state.checkpoints = [];
+    state.neighbors = [];
+    state.confluence_adr_refs = state.confluence_adr_refs.slice(-4);
+    state.evidence = state.evidence.slice(-10).map((ev) => ({
+      ...ev,
+      claim: String(ev.claim ?? '').slice(0, 64),
+      artifact_ref: String(ev.artifact_ref ?? '').slice(0, 64)
+    }));
+    if (state.last_receipt) {
+      state.last_receipt = {
+        ...state.last_receipt,
+        ac_matrix: []
+      };
+    }
+    state.drift_flags = state.drift_flags.slice(-4);
+  }
+
+  // Stage 7: Only if DO_NOT_RETRY entries themselves still exceed budget, compact oversized fields first, then offload oldest
   if (jsonByteSize(state) > SOFT_KVS_VALUE_BYTES) {
     state.atoms = state.atoms.map((a) => ({
       ...a,
@@ -371,8 +510,11 @@ function enforceIssueStateBudget(
     }));
   }
   while (jsonByteSize(state) > MAX_KVS_VALUE_BYTES && state.atoms.length > 0) {
-    state.atoms.shift();
-    state.archival_count = (state.archival_count ?? 0) + 1;
+    const shifted = state.atoms.shift();
+    if (shifted) {
+      offloadedPool.push(shifted);
+      state.archival_count = (state.archival_count ?? 0) + 1;
+    }
   }
 
   return packArchivalChunks(projectKey, issueKey, offloadedPool, initialArchivalCount);
@@ -562,8 +704,8 @@ export class SyncMindRepository {
         return { state: saved, result: decision.result, written: true, retries: attempt };
       } catch (err) {
         if (err instanceof OptimisticLockError && attempt < maxRetries) {
-          // Small jittered yield before retry on contention
-          const jitterMs = 2 + Math.floor(Math.random() * 8);
+          // Exponential jittered backoff on contention
+          const jitterMs = 15 + Math.min(200, attempt * 25) + Math.floor(Math.random() * 20);
           await new Promise((r) => setTimeout(r, jitterMs));
           continue;
         }

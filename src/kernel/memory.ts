@@ -21,51 +21,113 @@ const VALID_KINDS = new Set<AtomKind>([
   'EVIDENCE'
 ]);
 
-const NEGATION_WORDS = new Set([
+// Explicit clause-level negators (invert polarity without being antonym concepts themselves)
+const EXPLICIT_NEGATORS = new Set([
   'not', 'no', 'never', 'neither', 'nor', 'none', 'without',
-  'avoid', 'forbid', 'forbidden', 'prohibit', 'prohibited', 'ban', 'banned',
-  'disallow', 'disallowed', 'disable', 'disabled', 'prevent', 'prevented',
-  'skip', 'skipped', 'omit', 'omitted', 'bypass', 'bypassed',
-  'reject', 'rejected', 'deny', 'denied', 'block', 'blocked',
-  'stop', 'exclude', 'excluded', 'refuse', 'refused',
-  'unencrypted', 'plaintext', 'false'
+  'refuse', 'refused', 'refusing'
+]);
+
+// Negative action verbs (act as clause negators AND carry an antonym side=1 concept)
+const NEGATIVE_ACTION_VERBS = new Set([
+  'avoid', 'avoiding', 'avoided',
+  'forbid', 'forbidden', 'forbidding',
+  'prohibit', 'prohibited', 'prohibiting',
+  'ban', 'banned', 'banning',
+  'disallow', 'disallowed', 'disallowing',
+  'disable', 'disabled', 'disabling',
+  'deactivate', 'deactivated', 'deactivating',
+  'prevent', 'prevented', 'preventing',
+  'skip', 'skipped', 'skipping',
+  'omit', 'omitted', 'omitting',
+  'bypass', 'bypassed', 'bypassing',
+  'reject', 'rejected', 'rejecting',
+  'deny', 'denied', 'denying',
+  'block', 'blocked', 'blocking',
+  'stop', 'stopped', 'stopping',
+  'exclude', 'excluded', 'excluding',
+  'remove', 'removed', 'removing',
+  'drop', 'dropped', 'dropping',
+  'delete', 'deleted', 'deleting',
+  'deprecate', 'deprecated', 'deprecating'
 ]);
 
 const POLARITY_AUXILIARY_WORDS = new Set([
   ...STOP_WORDS,
-  ...NEGATION_WORDS,
+  ...EXPLICIT_NEGATORS,
+  ...NEGATIVE_ACTION_VERBS,
   'do', 'does', 'did', 'must', 'should', 'can', 'could', 'will', 'would',
   'may', 'might', 'shall', 'always', 'only', 'please', 'use', 'using', 'used',
-  'keep', 'retain', 'preserve', 'remove', 'drop', 'make', 'ensure', 'set',
-  'enable', 'enabled', 'allow', 'allowed', 'permit', 'permitted',
-  'require', 'required', 'optional', 'include', 'included', 'encrypt', 'encrypted', 'true'
+  'keep', 'keeping', 'kept', 'retain', 'retaining', 'retained',
+  'preserve', 'preserving', 'preserved', 'make', 'ensure', 'set',
+  'enable', 'enabled', 'enabling', 'activate', 'activated', 'activating',
+  'allow', 'allowed', 'allowing', 'permit', 'permitted', 'permitting',
+  'require', 'required', 'requiring', 'mandatory', 'optional',
+  'include', 'included', 'including', 'encrypt', 'encrypted', 'encrypting',
+  'unencrypted', 'plaintext', 'cleartext', 'true', 'false'
 ]);
 
-const ANTONYM_PAIRS: Array<{ concept: string; pos: string[]; neg: string[]; symmetric?: boolean }> = [
-  { concept: '_act:enable', pos: ['enable', 'enabled'], neg: ['disable', 'disabled'] },
+const ANTONYM_PAIRS: Array<{ concept: string; pos: string[]; neg: string[] }> = [
+  {
+    concept: '_act:enable',
+    pos: ['enable', 'enabled', 'enabling', 'activate', 'activated', 'activating'],
+    neg: ['disable', 'disabled', 'disabling', 'deactivate', 'deactivated', 'deactivating']
+  },
   {
     concept: '_act:permit',
-    pos: ['allow', 'allowed', 'permit', 'permitted'],
-    neg: ['deny', 'denied', 'disallow', 'disallowed', 'forbid', 'forbidden', 'prohibit', 'prohibited', 'block', 'blocked', 'reject', 'rejected', 'ban', 'banned']
+    pos: ['allow', 'allowed', 'allowing', 'permit', 'permitted', 'permitting'],
+    neg: [
+      'deny', 'denied', 'denying',
+      'disallow', 'disallowed', 'disallowing',
+      'forbid', 'forbidden', 'forbidding',
+      'prohibit', 'prohibited', 'prohibiting',
+      'block', 'blocked', 'blocking',
+      'reject', 'rejected', 'rejecting',
+      'ban', 'banned', 'banning'
+    ]
   },
   {
     concept: '_act:require',
-    pos: ['require', 'required', 'always'],
-    neg: ['optional', 'skip', 'skipped', 'omit', 'omitted', 'bypass', 'bypassed', 'never']
+    pos: ['require', 'required', 'requiring', 'always', 'mandatory'],
+    neg: ['optional', 'skip', 'skipped', 'skipping', 'omit', 'omitted', 'omitting', 'bypass', 'bypassed', 'bypassing']
   },
-  { concept: '_act:encrypt', pos: ['encrypt', 'encrypted'], neg: ['unencrypted', 'plaintext'] },
-  { concept: '_act:include', pos: ['include', 'included'], neg: ['exclude', 'excluded', 'omit', 'omitted'] },
-  { concept: '_act:use', pos: ['use', 'using', 'used', 'keep', 'retain', 'preserve'], neg: ['avoid', 'ban', 'banned', 'remove', 'drop', 'stop'] },
+  {
+    concept: '_act:encrypt',
+    pos: ['encrypt', 'encrypted', 'encrypting'],
+    neg: ['unencrypted', 'plaintext', 'cleartext']
+  },
+  {
+    concept: '_act:include',
+    pos: ['include', 'included', 'including'],
+    neg: ['exclude', 'excluded', 'excluding', 'omit', 'omitted', 'omitting']
+  },
+  {
+    concept: '_act:use',
+    pos: [
+      'use', 'using', 'used',
+      'keep', 'keeping', 'kept',
+      'retain', 'retaining', 'retained',
+      'preserve', 'preserving', 'preserved'
+    ],
+    neg: [
+      'avoid', 'avoiding', 'avoided',
+      'ban', 'banned', 'banning',
+      'remove', 'removing', 'removed',
+      'drop', 'dropped', 'dropping',
+      'stop', 'stopped', 'stopping',
+      'delete', 'deleted', 'deleting',
+      'deprecate', 'deprecated', 'deprecating'
+    ]
+  },
   { concept: '_act:bool', pos: ['true'], neg: ['false'] },
-  { concept: '_act:sync', pos: ['sync', 'synchronous'], neg: ['async', 'asynchronous'], symmetric: true },
-  { concept: '_act:state', pos: ['stateful'], neg: ['stateless'], symmetric: true },
-  { concept: '_act:mut', pos: ['mutable'], neg: ['immutable'], symmetric: true }
+  { concept: '_act:sync', pos: ['sync', 'synchronous'], neg: ['async', 'asynchronous'] },
+  { concept: '_act:state', pos: ['stateful'], neg: ['stateless'] },
+  { concept: '_act:mut', pos: ['mutable'], neg: ['immutable'] }
 ];
 
-const ANTONYM_LOOKUP = new Map<string, { concept: string; side: 0 | 1; symmetric: boolean }>();
+const ANTONYM_LOOKUP = new Map<string, { concept: string; side: 0 | 1 }>();
 for (const pair of ANTONYM_PAIRS) {
-  for (const w of pair.pos) ANTONYM_LOOKUP.set(w, { concept: pair.concept, side: 0, symmetric: Boolean(pair.symmetric) });
-  for (const w of pair.neg) ANTONYM_LOOKUP.set(w, { concept: pair.concept, side: 1, symmetric: Boolean(pair.symmetric) });
+  for (const w of pair.pos) ANTONYM_LOOKUP.set(w, { concept: pair.concept, side: 0 });
+  for (const w of pair.neg) ANTONYM_LOOKUP.set(w, { concept: pair.concept, side: 1 });
 }
 
 function normalizeContractions(text: string): string {
@@ -93,108 +155,220 @@ export function tokenizeText(text: string): string[] {
   return Array.from(new Set(cleaned));
 }
 
+export interface ClausePolarity {
+  polarity: 'POSITIVE' | 'NEGATIVE';
+  negationCount: number;
+  subjectTokens: string[];
+  nonMetaTokens: string[];
+  antonymSides: Map<string, Set<0 | 1>>;
+}
+
 export interface PolarityAnalysis {
   polarity: 'POSITIVE' | 'NEGATIVE';
   negationCount: number;
   subjectTokens: string[];
-  symmetricAntonyms: Map<string, Set<0 | 1>>;
+  antonymSides: Map<string, Set<0 | 1>>;
+  clauses: ClausePolarity[];
 }
 
-export function analyzePolarity(statement: string): PolarityAnalysis {
-  const rawTokens = normalizeContractions(String(statement ?? ''))
+function splitClauses(normalizedText: string): string[] {
+  return normalizedText
+    .split(/[;.]|\s+(?:and|but)\s+|,\s+(?=(?:do|does|did|never|not|no|avoid|disable|enable|use|keep|remove|drop|allow|forbid|prohibit|require|skip)\b)/)
+    .map((c) => c.trim())
+    .filter(Boolean);
+}
+
+function analyzeSingleClause(clauseText: string): ClausePolarity {
+  const rawTokens = clauseText
     .replace(/[^a-z0-9_./:-]+/g, ' ')
     .split(/\s+/)
     .map((t) => t.trim())
     .filter((t) => t.length >= 2);
 
   let negationCount = 0;
-  const subjectSet = new Set<string>();
-  const rawSymmetricSides = new Map<string, Set<0 | 1>>();
-
   for (const tok of rawTokens) {
-    if (NEGATION_WORDS.has(tok) || tok === 'optional') {
+    if (EXPLICIT_NEGATORS.has(tok) || NEGATIVE_ACTION_VERBS.has(tok)) {
       negationCount += 1;
     }
+  }
+
+  const subjectSet = new Set<string>();
+  const nonMetaSet = new Set<string>();
+  const antonymSides = new Map<string, Set<0 | 1>>();
+
+  for (const tok of rawTokens) {
     const ant = ANTONYM_LOOKUP.get(tok);
     if (ant) {
       subjectSet.add(ant.concept);
-      if (ant.symmetric) {
-        const sides = rawSymmetricSides.get(ant.concept) ?? new Set<0 | 1>();
-        sides.add(ant.side);
-        rawSymmetricSides.set(ant.concept, sides);
-      }
+      const effectiveFlips = (negationCount - (NEGATIVE_ACTION_VERBS.has(tok) ? 1 : 0)) % 2;
+      const effectiveSide = (ant.side ^ effectiveFlips) as 0 | 1;
+      const sides = antonymSides.get(ant.concept) ?? new Set<0 | 1>();
+      sides.add(effectiveSide);
+      antonymSides.set(ant.concept, sides);
     }
     if (!POLARITY_AUXILIARY_WORDS.has(tok) && !ant) {
       subjectSet.add(tok);
+      nonMetaSet.add(tok);
     }
   }
 
-  const flip = negationCount % 2;
-  const symmetricAntonyms = new Map<string, Set<0 | 1>>();
-  for (const [concept, sides] of rawSymmetricSides.entries()) {
-    const flipped = new Set<0 | 1>();
-    for (const s of sides) {
-      flipped.add((s ^ flip) as 0 | 1);
-    }
-    symmetricAntonyms.set(concept, flipped);
-  }
+  // Attribute-only negative marker (e.g. "Store tokens in plaintext", "Make PKCE optional")
+  const hasUnflippedNegAttr =
+    negationCount === 0 &&
+    Array.from(antonymSides.values()).some((sides) => sides.has(1));
 
   return {
-    polarity: flip === 1 ? 'NEGATIVE' : 'POSITIVE',
+    polarity: negationCount % 2 === 1 || hasUnflippedNegAttr ? 'NEGATIVE' : 'POSITIVE',
     negationCount,
     subjectTokens: Array.from(subjectSet),
-    symmetricAntonyms
+    nonMetaTokens: Array.from(nonMetaSet),
+    antonymSides
   };
 }
 
-export function detectPolarityConflict(
-  statementA: string,
-  statementB: string
+export function analyzePolarity(statement: string): PolarityAnalysis {
+  const normalized = normalizeContractions(String(statement ?? ''));
+  const rawClauses = splitClauses(normalized);
+  const clauses = (rawClauses.length > 0 ? rawClauses : [normalized]).map(analyzeSingleClause);
+
+  const subjectSet = new Set<string>();
+  const antonymSides = new Map<string, Set<0 | 1>>();
+  let totalNegations = 0;
+
+  for (const cl of clauses) {
+    totalNegations += cl.negationCount;
+    for (const s of cl.subjectTokens) subjectSet.add(s);
+    for (const [concept, sides] of cl.antonymSides.entries()) {
+      const merged = antonymSides.get(concept) ?? new Set<0 | 1>();
+      for (const side of sides) merged.add(side);
+      antonymSides.set(concept, merged);
+    }
+  }
+
+  const anyNegClause = clauses.some((c) => c.polarity === 'NEGATIVE');
+  const allPosClause = clauses.every((c) => c.polarity === 'POSITIVE');
+
+  return {
+    polarity: allPosClause ? 'POSITIVE' : anyNegClause ? 'NEGATIVE' : 'POSITIVE',
+    negationCount: totalNegations,
+    subjectTokens: Array.from(subjectSet),
+    antonymSides,
+    clauses
+  };
+}
+
+const ATTRIBUTE_CONCEPTS = new Set([
+  '_act:sync',
+  '_act:state',
+  '_act:mut',
+  '_act:encrypt',
+  '_act:bool',
+  '_act:require'
+]);
+const CARRIER_CONCEPTS = new Set(['_act:use', '_act:permit', '_act:include']);
+
+function compareClausePolarity(
+  ca: ClausePolarity,
+  cb: ClausePolarity,
+  sameSymbolScope: boolean
 ): { conflict: boolean; reason?: string } {
-  const a = analyzePolarity(statementA);
-  const b = analyzePolarity(statementB);
+  const overlapTokens = ca.subjectTokens.filter((t) => cb.subjectTokens.includes(t));
+  const nonMetaOverlap = ca.nonMetaTokens.filter((t) => cb.nonMetaTokens.includes(t));
+  const subjectJaccard = jaccardSimilarity(ca.subjectTokens, cb.subjectTokens);
+  const minSubj = Math.max(1, Math.min(ca.subjectTokens.length, cb.subjectTokens.length));
+  const overlapRatio = overlapTokens.length / minSubj;
+  const bothHaveDisjointNouns =
+    ca.nonMetaTokens.length > 0 &&
+    cb.nonMetaTokens.length > 0 &&
+    nonMetaOverlap.length === 0;
 
-  const overlapTokens = a.subjectTokens.filter((t) => b.subjectTokens.includes(t));
-  const nonMetaOverlap = overlapTokens.filter((t) => !t.startsWith('_act:'));
-  const subjectJaccard = jaccardSimilarity(a.subjectTokens, b.subjectTokens);
+  // Case 1: Compare shared antonym concepts (supports asymmetric AND symmetric concepts!)
+  let sharedConceptCount = 0;
+  let conceptAgreedCount = 0;
+  let attributeAgreedCount = 0;
+  let attributeConflictCount = 0;
+  const conceptConflicts: string[] = [];
 
-  // Case 1: Non-negation symmetric antonym-pair check (e.g. sync vs async, stateless vs stateful)
-  let sharedSymmetricCount = 0;
-  let symmetricAgreedCount = 0;
-  for (const [concept, sidesA] of a.symmetricAntonyms.entries()) {
-    const sidesB = b.symmetricAntonyms.get(concept);
+  for (const [concept, sidesA] of ca.antonymSides.entries()) {
+    const sidesB = cb.antonymSides.get(concept);
     if (!sidesB) continue;
-    sharedSymmetricCount += 1;
+    sharedConceptCount += 1;
     const hasFlip =
       (sidesA.has(0) && sidesB.has(1)) || (sidesA.has(1) && sidesB.has(0));
     const hasAgree =
       (sidesA.has(0) && sidesB.has(0)) || (sidesA.has(1) && sidesB.has(1));
-    if (hasFlip && !hasAgree && (nonMetaOverlap.length >= 1 || subjectJaccard >= 0.35)) {
-      return {
-        conflict: true,
-        reason: `Contradictory directive (${concept}) on shared subject [${nonMetaOverlap.slice(0, 4).join(', ')}]`
-      };
-    }
-    if (hasAgree) {
-      symmetricAgreedCount += 1;
+
+    if (hasFlip && !hasAgree) {
+      conceptConflicts.push(concept);
+      if (ATTRIBUTE_CONCEPTS.has(concept)) attributeConflictCount += 1;
+    } else if (hasAgree) {
+      conceptAgreedCount += 1;
+      if (ATTRIBUTE_CONCEPTS.has(concept)) attributeAgreedCount += 1;
     }
   }
 
-  // If negation flipped a symmetric antonym to agree with the other statement (e.g. "do not use sync" == "use async"),
-  // do not also flag negation mismatch as a false conflict.
-  const negationAbsorbedBySymmetricAgreement =
-    sharedSymmetricCount > 0 && symmetricAgreedCount === sharedSymmetricCount;
+  // If a concrete attribute antonym agrees (e.g. "do not use synchronous" == "use asynchronous",
+  // "avoid plaintext" == "encrypt"), absorb a negation flip on a neutral carrier verb ("use"/"permit").
+  const attributeAbsorbsCarrierFlip =
+    attributeAgreedCount > 0 &&
+    attributeConflictCount === 0 &&
+    ca.negationCount !== cb.negationCount;
 
-  // Case 2: Explicit opposite negation stance on overlapping subject
+  const effectiveConflicts = attributeAbsorbsCarrierFlip
+    ? conceptConflicts.filter((c) => !CARRIER_CONCEPTS.has(c))
+    : conceptConflicts;
+
+  const allowPronominalSameScope =
+    sameSymbolScope && !bothHaveDisjointNouns;
+
   if (
-    !negationAbsorbedBySymmetricAgreement &&
-    a.polarity !== b.polarity &&
-    (subjectJaccard >= 0.25 || nonMetaOverlap.length >= 2)
+    effectiveConflicts.length > 0 &&
+    (nonMetaOverlap.length >= 1 || subjectJaccard >= 0.35 || allowPronominalSameScope)
   ) {
     return {
       conflict: true,
-      reason: `Opposite polarity (${a.polarity} vs ${b.polarity}) on shared subject [${(nonMetaOverlap.length > 0 ? nonMetaOverlap : overlapTokens).slice(0, 4).join(', ')}]`
+      reason: `Contradictory directive (${effectiveConflicts[0]}) on shared subject [${nonMetaOverlap.slice(0, 4).join(', ') || 'same-symbol'}]`
     };
+  }
+
+  // If clause negation flipped an antonym to agree with the other statement (e.g. "do not use sync" == "use async", "avoid plaintext" == "encrypt"),
+  // do not report a false polarity mismatch.
+  const negationAbsorbedByAgreement =
+    (sharedConceptCount > 0 && conceptAgreedCount === sharedConceptCount) ||
+    (attributeAbsorbsCarrierFlip && effectiveConflicts.length === 0);
+
+  // Case 2: Opposite polarity on overlapping subject
+  const hasSubjectOverlap = sameSymbolScope
+    ? nonMetaOverlap.length >= 1 ||
+      (allowPronominalSameScope && overlapTokens.length >= 1 && overlapRatio >= 0.4)
+    : subjectJaccard >= 0.25 || nonMetaOverlap.length >= 2;
+
+  if (!negationAbsorbedByAgreement && ca.polarity !== cb.polarity && hasSubjectOverlap) {
+    return {
+      conflict: true,
+      reason: `Opposite polarity (${ca.polarity} vs ${cb.polarity}) on shared subject [${(nonMetaOverlap.length > 0 ? nonMetaOverlap : overlapTokens).slice(0, 4).join(', ')}]`
+    };
+  }
+
+  return { conflict: false };
+}
+
+export function detectPolarityConflict(
+  statementA: string,
+  statementB: string,
+  options: { sameSymbolScope?: boolean } = {}
+): { conflict: boolean; reason?: string } {
+  const a = analyzePolarity(statementA);
+  const b = analyzePolarity(statementB);
+  const sameScope = Boolean(options.sameSymbolScope);
+
+  for (const ca of a.clauses) {
+    for (const cb of b.clauses) {
+      const res = compareClausePolarity(ca, cb, sameScope);
+      if (res.conflict) {
+        return res;
+      }
+    }
   }
 
   return { conflict: false };
@@ -230,6 +404,17 @@ function deterministicAtomId(
   return `${base}_${suffix}`;
 }
 
+function getAtomTokens(atom: MemoryAtom): string[] {
+  if (Array.isArray(atom.tokens) && atom.tokens.length > 0) {
+    return atom.tokens;
+  }
+  return tokenizeText(`${atom.symbol} ${atom.scope} ${atom.statement} ${atom.failure_reason ?? ''}`);
+}
+
+function isDirectiveKind(kind: AtomKind): boolean {
+  return kind === 'CONTRACT' || kind === 'DECISION' || kind === 'NEGATIVE_KNOWLEDGE';
+}
+
 export interface ReconcileBatchResult {
   atoms: MemoryAtom[];
   events: ReconciliationEvent[];
@@ -241,7 +426,7 @@ export interface ReconcileBatchResult {
  * Mem0-style deterministic reconciliation with bi-temporal tracking & polarity-conflict safety:
  * - Preserves NEGATIVE_KNOWLEDGE ("DO_NOT_RETRY") across agent switches (never deleted/silently overwritten).
  * - Reconciles primarily on explicit (scope, symbol, kind) + optional supersedes_id.
- * - Detects opposite polarity / negation contradictions and flags CONFLICT rather than silently merging/overwriting.
+ * - Detects opposite polarity / negation contradictions across same (scope, symbol) directives and flags CONFLICT rather than silently merging/overwriting.
  */
 export function reconcileMemoryBatch(
   existingAtoms: MemoryAtom[],
@@ -322,7 +507,7 @@ export function reconcileMemoryBatch(
             atom_id: conflictId,
             target_id: target.id,
             normalized_key: normalizedKey,
-            jaccard: Number(jaccardSimilarity(tokens, target.tokens).toFixed(3)),
+            jaccard: Number(jaccardSimilarity(tokens, getAtomTokens(target)).toFixed(3)),
             reason: `Refused to overwrite DO_NOT_RETRY guardrail (${target.id}); flagged CONFLICT`,
             timestamp: nowIso
           });
@@ -332,6 +517,21 @@ export function reconcileMemoryBatch(
         if (target.status === 'ACTIVE' || target.status === 'DO_NOT_RETRY') {
           target.status = 'SUPERSEDED';
           target.invalid_at = nowIso;
+
+          // Clean up any complementary active atom that only existed as the conflict counterpart of `target`
+          for (const sibling of atoms) {
+            if (
+              sibling.id !== target.id &&
+              sibling.normalized_key === normalizedKey &&
+              sibling.status === 'ACTIVE' &&
+              sibling.conflicts_with_id === target.id &&
+              !detectPolarityConflict(sibling.statement, statement, { sameSymbolScope: true }).conflict
+            ) {
+              sibling.status = 'SUPERSEDED';
+              sibling.invalid_at = nowIso;
+            }
+          }
+
           const newId = deterministicAtomId(normalizedKey, clock, index, atoms);
           atoms.push({
             id: newId,
@@ -365,7 +565,7 @@ export function reconcileMemoryBatch(
             atom_id: newId,
             target_id: target.id,
             normalized_key: normalizedKey,
-            jaccard: Number(jaccardSimilarity(tokens, target.tokens).toFixed(3)),
+            jaccard: Number(jaccardSimilarity(tokens, getAtomTokens(target)).toFixed(3)),
             reason: `Superseded atom ${target.id} via explicit supersedes_id`,
             timestamp: nowIso
           });
@@ -385,50 +585,75 @@ export function reconcileMemoryBatch(
     // Failed attempts become permanent DO_NOT_RETRY guardrails across agent switches.
     if (kind === 'NEGATIVE_KNOWLEDGE') {
       const negCandidates = candidates.filter((c) => c.kind === 'NEGATIVE_KNOWLEDGE');
-      for (const c of negCandidates) {
-        const polarityCheck = detectPolarityConflict(c.statement, statement);
-        if (polarityCheck.conflict) {
-          const conflictId = deterministicAtomId(normalizedKey, clock, index, atoms);
-          atoms.push({
-            id: conflictId,
-            kind: 'NEGATIVE_KNOWLEDGE',
-            symbol,
-            scope,
-            normalized_key: normalizedKey,
-            statement,
-            tokens,
-            valid_at: validAt,
-            invalid_at: null,
-            ingested_at: nowIso,
-            status: 'DO_NOT_RETRY',
-            tier: 'CORE',
-            passport: { ...passport },
-            clock: { ...clock },
-            attempt_signature: rawInput.attempt_signature,
-            failure_reason: redFail?.value ?? statement,
-            failure_count: 1,
-            conflicts_with_id: c.id,
-            hit_count: 1,
-            source_issue: sourceIssue,
-            hop_distance: 0
-          });
+      const directiveCandidates = candidates.filter((c) => isDirectiveKind(c.kind));
+      const conflictTarget = directiveCandidates.find(
+        (c) => detectPolarityConflict(c.statement, statement, { sameSymbolScope: true }).conflict
+      );
+
+      if (conflictTarget) {
+        const polarityCheck = detectPolarityConflict(conflictTarget.statement, statement, { sameSymbolScope: true });
+        const existingSameNeg = negCandidates.find(
+          (c) =>
+            c.id !== conflictTarget.id &&
+            !detectPolarityConflict(c.statement, statement, { sameSymbolScope: true }).conflict &&
+            jaccardSimilarity(tokens, getAtomTokens(c)) >= 0.72
+        );
+        if (existingSameNeg) {
+          existingSameNeg.failure_count = (existingSameNeg.failure_count ?? 1) + 1;
+          existingSameNeg.hit_count = (existingSameNeg.hit_count ?? 1) + 1;
+          existingSameNeg.ingested_at = nowIso;
           events.push({
             op: 'CONFLICT',
-            atom_id: conflictId,
-            target_id: c.id,
+            atom_id: existingSameNeg.id,
+            target_id: conflictTarget.id,
             normalized_key: normalizedKey,
-            jaccard: Number(jaccardSimilarity(tokens, c.tokens).toFixed(3)),
+            jaccard: Number(jaccardSimilarity(tokens, getAtomTokens(conflictTarget)).toFixed(3)),
             reason: `Polarity conflict on NEGATIVE_KNOWLEDGE: ${polarityCheck.reason}`,
             timestamp: nowIso
           });
           return;
         }
+
+        const conflictId = deterministicAtomId(normalizedKey, clock, index, atoms);
+        atoms.push({
+          id: conflictId,
+          kind: 'NEGATIVE_KNOWLEDGE',
+          symbol,
+          scope,
+          normalized_key: normalizedKey,
+          statement,
+          tokens,
+          valid_at: validAt,
+          invalid_at: null,
+          ingested_at: nowIso,
+          status: 'DO_NOT_RETRY',
+          tier: 'CORE',
+          passport: { ...passport },
+          clock: { ...clock },
+          attempt_signature: rawInput.attempt_signature,
+          failure_reason: redFail?.value ?? statement,
+          failure_count: 1,
+          conflicts_with_id: conflictTarget.id,
+          hit_count: 1,
+          source_issue: sourceIssue,
+          hop_distance: 0
+        });
+        events.push({
+          op: 'CONFLICT',
+          atom_id: conflictId,
+          target_id: conflictTarget.id,
+          normalized_key: normalizedKey,
+          jaccard: Number(jaccardSimilarity(tokens, getAtomTokens(conflictTarget)).toFixed(3)),
+          reason: `Polarity conflict on NEGATIVE_KNOWLEDGE: ${polarityCheck.reason}`,
+          timestamp: nowIso
+        });
+        return;
       }
 
       let bestMatch: MemoryAtom | null = null;
       let bestJaccard = 0;
       for (const c of negCandidates) {
-        const sim = jaccardSimilarity(tokens, c.tokens);
+        const sim = jaccardSimilarity(tokens, getAtomTokens(c));
         if (sim > bestJaccard) {
           bestJaccard = sim;
           bestMatch = c;
@@ -441,6 +666,7 @@ export function reconcileMemoryBatch(
         bestMatch.ingested_at = nowIso;
         bestMatch.passport = { ...passport };
         bestMatch.clock = { ...clock };
+        if (bestMatch.tokens.length === 0) bestMatch.tokens = tokens;
         events.push({
           op: 'UPDATE',
           atom_id: bestMatch.id,
@@ -503,7 +729,7 @@ export function reconcileMemoryBatch(
           atom_id: c.id,
           target_id: c.id,
           normalized_key: normalizedKey,
-          jaccard: Number(jaccardSimilarity(tokens, c.tokens).toFixed(3)),
+          jaccard: Number(jaccardSimilarity(tokens, getAtomTokens(c)).toFixed(3)),
           reason: 'Explicit invalidation by agent/trigger',
           timestamp: nowIso
         });
@@ -521,22 +747,32 @@ export function reconcileMemoryBatch(
       return;
     }
 
-    // 2) Explicit polarity/negation conflict check against all active same-(scope, symbol, kind) atoms
-    const conflictingCandidate = compatibleCandidates.find(
-      (c) => detectPolarityConflict(c.statement, statement).conflict
+    // 2) Explicit polarity/negation conflict check against active same-(scope, symbol) atoms
+    // Checks same-kind first, plus cross-kind directives (CONTRACT/DECISION/DO_NOT_RETRY) on the same (scope, symbol)
+    const polarityPool = isDirectiveKind(kind)
+      ? [
+          ...compatibleCandidates,
+          ...candidates.filter((c) => c.kind !== kind && isDirectiveKind(c.kind))
+        ]
+      : compatibleCandidates;
+
+    const conflictingCandidate = polarityPool.find(
+      (c) => detectPolarityConflict(c.statement, statement, { sameSymbolScope: true }).conflict
     );
     if (conflictingCandidate) {
-      const conflictDetails = detectPolarityConflict(conflictingCandidate.statement, statement);
+      const conflictDetails = detectPolarityConflict(conflictingCandidate.statement, statement, {
+        sameSymbolScope: true
+      });
       const conflictJaccard = Number(
-        jaccardSimilarity(tokens, conflictingCandidate.tokens).toFixed(3)
+        jaccardSimilarity(tokens, getAtomTokens(conflictingCandidate)).toFixed(3)
       );
 
       // Avoid duplicating an identical same-polarity conflicting assertion if one already exists
       const existingSamePolarity = compatibleCandidates.find(
         (c) =>
           c.id !== conflictingCandidate.id &&
-          !detectPolarityConflict(c.statement, statement).conflict &&
-          jaccardSimilarity(tokens, c.tokens) >= 0.88
+          !detectPolarityConflict(c.statement, statement, { sameSymbolScope: true }).conflict &&
+          jaccardSimilarity(tokens, getAtomTokens(c)) >= 0.88
       );
 
       if (existingSamePolarity) {
@@ -591,7 +827,7 @@ export function reconcileMemoryBatch(
     let bestJaccard = 0;
 
     for (const c of compatibleCandidates) {
-      const sim = jaccardSimilarity(tokens, c.tokens);
+      const sim = jaccardSimilarity(tokens, getAtomTokens(c));
       if (sim >= bestJaccard) {
         bestJaccard = sim;
         bestMatch = c;
@@ -602,6 +838,7 @@ export function reconcileMemoryBatch(
     if (bestMatch && bestJaccard >= 0.88) {
       bestMatch.hit_count = (bestMatch.hit_count ?? 1) + 1;
       bestMatch.ingested_at = nowIso;
+      if (bestMatch.tokens.length === 0) bestMatch.tokens = tokens;
       events.push({
         op: 'NOOP',
         atom_id: bestMatch.id,

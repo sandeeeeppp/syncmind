@@ -120,10 +120,16 @@ export function validateCooperativeLease(
       reason: `Cooperative lease held by ${lease.holder.client}/${lease.holder.model} expired at ${lease.expires_at}; acquire a fresh lease.`
     };
   }
-  if (lease.holder.session_id !== passport.session_id) {
+  if (!lease.token || lease.token === '[REDACTED]') {
     return {
       valid: false,
-      reason: `Issue leased by ${lease.holder.client}/${lease.holder.model} (session=${lease.holder.session_id}) until ${lease.expires_at}.`
+      reason: 'Stored lease token is invalid or redacted; acquire a fresh cooperative lease.'
+    };
+  }
+  if (lease.holder?.session_id !== passport.session_id) {
+    return {
+      valid: false,
+      reason: `Issue leased by ${lease.holder?.client ?? 'unknown'}/${lease.holder?.model ?? 'unknown'} (session=${lease.holder?.session_id ?? 'unknown'}) until ${lease.expires_at}.`
     };
   }
   if (!cleanToken || cleanToken !== lease.token) {

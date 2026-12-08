@@ -211,8 +211,21 @@ export class SyncMindService {
           }
         }
         if (remote.neighbors.length > 0) {
-          next.neighbors = remote.neighbors;
-          changed = true;
+          const normNeighborSig = (items: typeof remote.neighbors) =>
+            JSON.stringify(
+              items.map((n) => ({
+                key: n.key,
+                type: n.type,
+                relation: n.relation,
+                hop: n.hop,
+                title: n.title,
+                source: n.source
+              }))
+            );
+          if (normNeighborSig(remote.neighbors) !== normNeighborSig(next.neighbors)) {
+            next.neighbors = remote.neighbors;
+            changed = true;
+          }
         }
 
         for (const confMeta of hydratedConfMetas) {
@@ -463,12 +476,44 @@ export class SyncMindService {
           created_at: nowIso
         }));
 
+        // Resolve prior _conflict_ drift flags for normalized_keys whose conflict was cleanly superseded in this checkpoint
+        const resolvedKeys = new Set(
+          reconciled.events
+            .filter((e) => e.op === 'UPDATE' || e.op === 'INVALIDATE')
+            .map((e) => e.normalized_key)
+        );
+        const stillConflictedKeys = new Set(
+          reconciled.atoms
+            .filter(
+              (a) =>
+                (a.status === 'ACTIVE' || a.status === 'DO_NOT_RETRY') &&
+                Boolean(a.conflicts_with_id) &&
+                reconciled.atoms.some(
+                  (b) =>
+                    b.id === a.conflicts_with_id &&
+                    (b.status === 'ACTIVE' || b.status === 'DO_NOT_RETRY')
+                )
+            )
+            .map((a) => a.normalized_key)
+        );
+        for (const ce of conflictEvents) {
+          stillConflictedKeys.add(ce.normalized_key);
+        }
+
+        const updatedDriftFlags = state.drift_flags.map((f) => {
+          if (f.resolved || !f.id.includes('_conflict_')) return f;
+          const matchingKey = Array.from(resolvedKeys).find(
+            (nk) => !stillConflictedKeys.has(nk) && f.reason.includes(nk)
+          );
+          return matchingKey ? { ...f, resolved: true, resolved_at: nowIso } : f;
+        });
+
         const checkpointId = `cp_${issueKey}_a${nextClock.A}`;
         const nextState: IssueMemoryState = {
           ...state,
           clock: nextClock,
           atoms: reconciled.atoms,
-          drift_flags: [...state.drift_flags, ...conflictFlags],
+          drift_flags: [...updatedDriftFlags, ...conflictFlags],
           checkpoints: [
             ...state.checkpoints,
             {

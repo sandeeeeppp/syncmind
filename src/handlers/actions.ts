@@ -90,6 +90,14 @@ function parseSloppyJson(raw: unknown, fieldName: string): ParseResult<unknown> 
   return { ok: true, value: cur };
 }
 
+function nonEmptyStr(val: unknown): string | undefined {
+  if (typeof val === 'string') {
+    const t = val.trim();
+    return t.length > 0 ? t : undefined;
+  }
+  return undefined;
+}
+
 function unwrapPayload(raw: unknown): Record<string, unknown> {
   let root = raw;
   if (typeof root === 'string') {
@@ -98,10 +106,11 @@ function unwrapPayload(raw: unknown): Record<string, unknown> {
   }
   if (!root || typeof root !== 'object' || Array.isArray(root)) return {};
   const rec = root as Record<string, unknown>;
-  if (rec.payload !== undefined) {
-    const inner = typeof rec.payload === 'string'
-      ? parseSloppyJson(rec.payload, 'payload')
-      : { ok: true as const, value: rec.payload };
+  const wrapperCandidate = rec.payload ?? (rec.issueKey === undefined && rec.issue_key === undefined ? rec.arguments : undefined);
+  if (wrapperCandidate !== undefined) {
+    const inner = typeof wrapperCandidate === 'string'
+      ? parseSloppyJson(wrapperCandidate, 'payload')
+      : { ok: true as const, value: wrapperCandidate };
     if (inner.ok && inner.value && typeof inner.value === 'object' && !Array.isArray(inner.value)) {
       return inner.value as Record<string, unknown>;
     }
@@ -139,16 +148,15 @@ function extractPassport(p: Record<string, unknown>, context?: Record<string, un
       : {};
   const merged = { ...parsed, ...nestedObj };
   return {
-    client: String(p.client ?? merged.client ?? 'rovo-mcp-client'),
-    model: String(p.model ?? merged.model ?? 'agent-model'),
-    session_id: String(
-      p.sessionId ??
-        p.session_id ??
-        merged.session_id ??
-        merged.sessionId ??
-        context?.accountId ??
-        'mcp-session'
-    )
+    client: nonEmptyStr(p.client) ?? nonEmptyStr(merged.client) ?? 'rovo-mcp-client',
+    model: nonEmptyStr(p.model) ?? nonEmptyStr(merged.model) ?? 'agent-model',
+    session_id:
+      nonEmptyStr(p.sessionId) ??
+      nonEmptyStr(p.session_id) ??
+      nonEmptyStr(merged.session_id) ??
+      nonEmptyStr(merged.sessionId) ??
+      nonEmptyStr(context?.accountId) ??
+      'mcp-session'
   };
 }
 
@@ -156,9 +164,13 @@ function extractClock(p: Record<string, unknown>): ParseResult<Partial<VectorClo
   const rawCandidate =
     p.observedClock !== undefined && p.observedClock !== ''
       ? { val: p.observedClock, field: 'observedClock' }
-      : p.observedClockJson !== undefined && p.observedClockJson !== ''
-        ? { val: p.observedClockJson, field: 'observedClockJson' }
-        : null;
+      : p.observed_clock !== undefined && p.observed_clock !== ''
+        ? { val: p.observed_clock, field: 'observed_clock' }
+        : p.observedClockJson !== undefined && p.observedClockJson !== ''
+          ? { val: p.observedClockJson, field: 'observedClockJson' }
+          : p.observed_clock_json !== undefined && p.observed_clock_json !== ''
+            ? { val: p.observed_clock_json, field: 'observed_clock_json' }
+            : null;
 
   if (rawCandidate) {
     const parsed = parseSloppyJson(rawCandidate.val, rawCandidate.field);
@@ -210,12 +222,17 @@ function extractClock(p: Record<string, unknown>): ParseResult<Partial<VectorClo
 }
 
 function parseFilesTouched(p: Record<string, unknown>): ParseResult<string[]> {
-  const hasPrimary = p.filesTouched !== undefined && p.filesTouched !== null && p.filesTouched !== '';
-  const hasJson = p.filesTouchedJson !== undefined && p.filesTouchedJson !== null && p.filesTouchedJson !== '';
-  if (!hasPrimary && !hasJson) return { ok: true, value: [] };
+  const candidates: Array<{ field: string; val: unknown }> = [
+    { field: 'filesTouched', val: p.filesTouched },
+    { field: 'files_touched', val: p.files_touched },
+    { field: 'filesTouchedJson', val: p.filesTouchedJson },
+    { field: 'files_touched_json', val: p.files_touched_json }
+  ];
+  const hit = candidates.find((c) => c.val !== undefined && c.val !== null && c.val !== '');
+  if (!hit) return { ok: true, value: [] };
 
-  const rawVal = hasPrimary ? p.filesTouched : p.filesTouchedJson;
-  const fieldName = hasPrimary ? 'filesTouched' : 'filesTouchedJson';
+  const rawVal = hit.val;
+  const fieldName = hit.field;
 
   if (typeof rawVal === 'string') {
     const trimmed = stripCodeFences(rawVal);
@@ -225,6 +242,22 @@ function parseFilesTouched(p: Record<string, unknown>): ParseResult<string[]> {
         ok: true,
         value: trimmed.split(/[\n,]+/).map((s) => s.trim()).filter(Boolean)
       };
+    }
+    if (trimmed.startsWith('"')) {
+      try {
+        const once = JSON.parse(trimmed);
+        if (typeof once === 'string') {
+          const innerTrim = stripCodeFences(once);
+          if (!innerTrim.startsWith('[') && !innerTrim.startsWith('{') && !innerTrim.startsWith('"')) {
+            return {
+              ok: true,
+              value: innerTrim.split(/[\n,]+/).map((s) => s.trim()).filter(Boolean)
+            };
+          }
+        }
+      } catch {
+        // Fall through to parseSloppyJson for strict error reporting
+      }
     }
   }
 
@@ -265,12 +298,15 @@ function parseFilesTouched(p: Record<string, unknown>): ParseResult<string[]> {
 }
 
 function parseAtomsList(p: Record<string, unknown>): ParseResult<IncomingAtomInput[]> {
-  const hasPrimary = p.atoms !== undefined && p.atoms !== null && p.atoms !== '';
-  const hasJson = p.atomsJson !== undefined && p.atomsJson !== null && p.atomsJson !== '';
-  if (!hasPrimary && !hasJson) return { ok: true, value: [] };
+  const hit = [
+    { field: 'atoms', val: p.atoms },
+    { field: 'atomsJson', val: p.atomsJson },
+    { field: 'atoms_json', val: p.atoms_json }
+  ].find((c) => c.val !== undefined && c.val !== null && c.val !== '');
+  if (!hit) return { ok: true, value: [] };
 
-  const rawVal = hasPrimary ? p.atoms : p.atomsJson;
-  const fieldName = hasPrimary ? 'atoms' : 'atomsJson';
+  const rawVal = hit.val;
+  const fieldName = hit.field;
   const parsed = parseSloppyJson(rawVal, fieldName);
   if (!parsed.ok) return parsed;
   const val = parsed.value;
@@ -312,12 +348,15 @@ function parseAtomsList(p: Record<string, unknown>): ParseResult<IncomingAtomInp
 }
 
 function parseEvidenceList(p: Record<string, unknown>): ParseResult<EvidenceItem[]> {
-  const hasPrimary = p.evidence !== undefined && p.evidence !== null && p.evidence !== '';
-  const hasJson = p.evidenceJson !== undefined && p.evidenceJson !== null && p.evidenceJson !== '';
-  if (!hasPrimary && !hasJson) return { ok: true, value: [] };
+  const hit = [
+    { field: 'evidence', val: p.evidence },
+    { field: 'evidenceJson', val: p.evidenceJson },
+    { field: 'evidence_json', val: p.evidence_json }
+  ].find((c) => c.val !== undefined && c.val !== null && c.val !== '');
+  if (!hit) return { ok: true, value: [] };
 
-  const rawVal = hasPrimary ? p.evidence : p.evidenceJson;
-  const fieldName = hasPrimary ? 'evidence' : 'evidenceJson';
+  const rawVal = hit.val;
+  const fieldName = hit.field;
   const parsed = parseSloppyJson(rawVal, fieldName);
   if (!parsed.ok) return parsed;
   const val = parsed.value;
@@ -351,16 +390,26 @@ function parseEvidenceList(p: Record<string, unknown>): ParseResult<EvidenceItem
     const rec = obj as Record<string, unknown>;
     const acId = String(rec.ac_id ?? rec.acId ?? '').trim();
     if (!acId) continue;
-    const rawConf = rec.confidence !== undefined ? Number(rec.confidence) : undefined;
-    const rawResult = rec.test_result !== undefined ? String(rec.test_result).trim().toUpperCase() : undefined;
+    const rawConf =
+      rec.confidence !== undefined &&
+      rec.confidence !== null &&
+      String(rec.confidence).trim() !== ''
+        ? Number(rec.confidence)
+        : undefined;
+    const rawResultVal = rec.test_result ?? rec.testResult;
+    const rawResult =
+      rawResultVal !== undefined && rawResultVal !== null
+        ? String(rawResultVal).trim().toUpperCase()
+        : undefined;
     const testResult =
       rawResult === 'PASS' || rawResult === 'FAIL' || rawResult === 'SKIPPED' ? rawResult : undefined;
+    const testCmd = rec.test_command ?? rec.testCommand;
 
     normalized.push({
       ac_id: acId,
       claim: String(rec.claim ?? ''),
       artifact_ref: String(rec.artifact_ref ?? rec.artifactRef ?? 'unreferenced-artifact'),
-      test_command: typeof rec.test_command === 'string' ? rec.test_command : undefined,
+      test_command: typeof testCmd === 'string' ? testCmd : undefined,
       test_result: testResult,
       confidence: rawConf !== undefined && Number.isFinite(rawConf) ? rawConf : undefined
     });
@@ -371,6 +420,15 @@ function parseEvidenceList(p: Record<string, unknown>): ParseResult<EvidenceItem
   }
 
   return { ok: true, value: normalized };
+}
+
+function readIssueKey(p: Record<string, unknown>): string {
+  return String(p.issueKey ?? p.issue_key ?? '');
+}
+
+function readLeaseToken(p: Record<string, unknown>): string | undefined {
+  const raw = p.leaseToken ?? p.lease_token;
+  return typeof raw === 'string' ? raw : undefined;
 }
 
 export async function preflightAction(
@@ -388,15 +446,15 @@ export async function preflightAction(
 
   return service.preflight(
     {
-      issueKey: String(p.issueKey ?? ''),
+      issueKey: readIssueKey(p),
       role,
       format,
       query: typeof p.query === 'string' ? p.query : undefined,
-      tokenBudget: parseFiniteInt(p.tokenBudget),
+      tokenBudget: parseFiniteInt(p.tokenBudget ?? p.token_budget),
       page: parseFiniteInt(p.page),
-      pageSize: parseFiniteInt(p.pageSize),
+      pageSize: parseFiniteInt(p.pageSize ?? p.page_size),
       passport: extractPassport(p, context),
-      hydrateRemote: parseBooleanFlag(p.hydrateRemote, true)
+      hydrateRemote: parseBooleanFlag(p.hydrateRemote ?? p.hydrate_remote, true)
     },
     { requireUserAuth: true }
   );
@@ -410,9 +468,9 @@ export async function acquireLeaseAction(
   const p = unwrapPayload(rawPayload);
   return service.acquireLease(
     {
-      issueKey: String(p.issueKey ?? ''),
+      issueKey: readIssueKey(p),
       intent: String(p.intent ?? 'active-implementation'),
-      ttlSeconds: parseFiniteInt(p.ttlSeconds),
+      ttlSeconds: parseFiniteInt(p.ttlSeconds ?? p.ttl_seconds),
       passport: extractPassport(p, context)
     },
     { requireUserAuth: true }
@@ -425,7 +483,7 @@ export async function checkpointAction(
   service: SyncMindService = defaultService
 ) {
   const p = unwrapPayload(rawPayload);
-  const issueKey = String(p.issueKey ?? '');
+  const issueKey = readIssueKey(p);
 
   const filesRes = parseFilesTouched(p);
   if (!filesRes.ok) {
@@ -445,10 +503,10 @@ export async function checkpointAction(
       issueKey,
       summary: String(p.summary ?? ''),
       filesTouched: filesRes.value,
-      nextStep: String(p.nextStep ?? 'Continue verification'),
+      nextStep: String(p.nextStep ?? p.next_step ?? 'Continue verification'),
       atoms: atomsRes.value,
       observedClock: clockRes.value,
-      leaseToken: typeof p.leaseToken === 'string' ? p.leaseToken : undefined,
+      leaseToken: readLeaseToken(p),
       passport: extractPassport(p, context)
     },
     { requireUserAuth: true }
@@ -461,7 +519,7 @@ export async function submitEvidenceAction(
   service: SyncMindService = defaultService
 ) {
   const p = unwrapPayload(rawPayload);
-  const issueKey = String(p.issueKey ?? '');
+  const issueKey = readIssueKey(p);
 
   const evidenceRes = parseEvidenceList(p);
   if (!evidenceRes.ok) {
@@ -477,7 +535,7 @@ export async function submitEvidenceAction(
       issueKey,
       evidence: evidenceRes.value,
       observedClock: clockRes.value,
-      leaseToken: typeof p.leaseToken === 'string' ? p.leaseToken : undefined,
+      leaseToken: readLeaseToken(p),
       passport: extractPassport(p, context)
     },
     { requireUserAuth: true }
@@ -497,11 +555,11 @@ export async function resolveLoopAction(
 
   return service.resolveLoop(
     {
-      issueKey: String(p.issueKey ?? ''),
-      resolutionSummary: String(p.resolutionSummary ?? 'Loop resolved'),
+      issueKey: readIssueKey(p),
+      resolutionSummary: String(p.resolutionSummary ?? p.resolution_summary ?? 'Loop resolved'),
       outcome,
-      releaseLease: parseBooleanFlag(p.releaseLease, true),
-      leaseToken: typeof p.leaseToken === 'string' ? p.leaseToken : undefined,
+      releaseLease: parseBooleanFlag(p.releaseLease ?? p.release_lease, true),
+      leaseToken: readLeaseToken(p),
       passport: extractPassport(p, context)
     },
     { requireUserAuth: true }
@@ -514,7 +572,7 @@ export async function writeVerdictAction(
   service: SyncMindService = defaultService
 ) {
   const p = unwrapPayload(rawPayload);
-  const issueKey = String(p.issueKey ?? '');
+  const issueKey = readIssueKey(p);
   const verdictRaw = String(p.verdict ?? 'DRIFT').toUpperCase();
   const verdict: AuditVerdict = ['PASS', 'DRIFT', 'BLOCKED'].includes(verdictRaw)
     ? (verdictRaw as AuditVerdict)
@@ -551,7 +609,7 @@ export async function flagDriftAction(
 
   return service.flagDrift(
     {
-      issueKey: String(p.issueKey ?? ''),
+      issueKey: readIssueKey(p),
       reason: String(p.reason ?? 'Specification drift detected'),
       severity,
       passport: extractPassport(p, context)

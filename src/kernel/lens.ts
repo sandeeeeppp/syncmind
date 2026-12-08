@@ -152,7 +152,7 @@ export function compileRoleLens(
     symbol: r.atom.symbol,
     scope: r.atom.scope,
     reason: r.atom.failure_reason ?? r.atom.statement,
-    client: r.atom.passport.client,
+    client: r.atom.passport?.client ?? 'unknown',
     failures: r.atom.failure_count ?? 1
   });
 
@@ -295,33 +295,38 @@ export function compileRoleLens(
   const sections: Record<string, unknown> = {};
   const packedAtomIds = new Set<string>();
 
-  // If fullSummary alone doesn't leave room for even 1 Tier-1 DO_NOT_RETRY entry, compact summary first
+  // Guarantee maximum Tier-1 DO_NOT_RETRY preservation: if compacting core_summary fits more Tier-1 entries
+  // within budget, prefer the richer summary that maximizes packed Tier-1 count.
   if (sanitizedCandidates.tier1.length > 0) {
-    const withFull = renderLensBody(
-      activeSummary,
-      { do_not_retry_guardrails: [sanitizedCandidates.tier1[0].row] },
-      format
-    );
-    if (withFull.tokens > budget) {
-      const withCompact = renderLensBody(
-        sanitizedCandidates.compactSummary,
-        { do_not_retry_guardrails: [sanitizedCandidates.tier1[0].row] },
-        format
-      );
-      if (withCompact.tokens <= budget) {
-        activeSummary = sanitizedCandidates.compactSummary;
-      } else {
-        const minSummary = `[${state.issue_key}]`;
-        const withMin = renderLensBody(
-          minSummary,
-          { do_not_retry_guardrails: [sanitizedCandidates.tier1[0].row] },
-          format
-        );
-        if (withMin.tokens <= budget) {
-          activeSummary = minSummary;
+    const countPackableTier1 = (summaryCandidate: string): number => {
+      let packedRows: ToonRow[] = [];
+      let count = 0;
+      for (const item of sanitizedCandidates.tier1) {
+        const trial = [...packedRows, item.row];
+        if (renderLensBody(summaryCandidate, { do_not_retry_guardrails: trial }, format).tokens <= budget) {
+          packedRows = trial;
+          count += 1;
         }
       }
+      return count;
+    };
+
+    const summaryCandidates = [
+      sanitizedCandidates.fullSummary,
+      sanitizedCandidates.compactSummary,
+      `[${state.issue_key}]`
+    ];
+    let bestSummary = activeSummary;
+    let bestCount = countPackableTier1(bestSummary);
+
+    for (const candidate of summaryCandidates.slice(1)) {
+      const cCount = countPackableTier1(candidate);
+      if (cCount > bestCount) {
+        bestCount = cCount;
+        bestSummary = candidate;
+      }
     }
+    activeSummary = bestSummary;
   }
 
   if (renderLensBody(activeSummary, sections, format).tokens > budget) {
