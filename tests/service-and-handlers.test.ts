@@ -272,6 +272,113 @@ describe('Triggers & Idempotency', () => {
     const confSelf = await confluencePageUpdatedTrigger({ selfGenerated: true }, {}, svc);
     expect(confSelf.skipped).toBe(true);
   });
+
+  it('re-extracts ACs + flags MEDIUM drift on description edits without fromString/toString and deduplicates identical replays', async () => {
+    const store = new MemoryKvsStore();
+    const repo = new SyncMindRepository(store);
+    const atlassian = new MockAtlassianClient();
+    const svc = new SyncMindService(repo, atlassian);
+
+    const edit1 = {
+      issue: {
+        key: 'SYNC-55',
+        fields: {
+          summary: 'Harden OAuth2',
+          status: { name: 'In Progress' },
+          description: '- AC-1: Require PKCE\n- AC-2: Rotate refresh tokens'
+        }
+      },
+      changelog: {
+        items: [{ field: 'description' }]
+      }
+    };
+
+    const res1 = await jiraIssueUpdatedTrigger(edit1, {}, svc);
+    expect(res1.skipped).toBe(false);
+    expect(res1.clock?.J).toBe(2);
+
+    const state1 = await repo.getIssueState('SYNC-55');
+    expect(state1?.acceptance_criteria.map((a) => a.id)).toEqual(['AC-1', 'AC-2']);
+    expect(state1?.drift_flags.some((d) => d.severity === 'MEDIUM')).toBe(true);
+
+    // Exact replay must be skipped as duplicate_event_hash
+    const dup = await jiraIssueUpdatedTrigger(edit1, {}, svc);
+    expect(dup.skipped).toBe(true);
+    expect(dup.reason).toBe('duplicate_event_hash');
+
+    // Consecutive different description edit (still omitting fromString/toString) must NOT be skipped
+    const edit2 = {
+      issue: {
+        key: 'SYNC-55',
+        fields: {
+          summary: 'Harden OAuth2',
+          status: { name: 'In Progress' },
+          description: '- AC-1: Require PKCE\n- AC-2: Rotate refresh tokens\n- AC-3: Log audit trail'
+        }
+      },
+      changelog: {
+        items: [{ field: 'description' }]
+      }
+    };
+    const res2 = await jiraIssueUpdatedTrigger(edit2, {}, svc);
+    expect(res2.skipped).toBe(false);
+    expect(res2.clock?.J).toBe(3);
+    const state2 = await repo.getIssueState('SYNC-55');
+    expect(state2?.acceptance_criteria).toHaveLength(3);
+  });
+
+  it('propagates Confluence C=2 clock into linked Jira preflight via syncConfluenceBylineSpec', async () => {
+    const store = new MemoryKvsStore();
+    const repo = new SyncMindRepository(store);
+    const syncedProps = new Map<string, ConfluenceSpecMeta>();
+
+    const crossClient: AtlassianClient = {
+      async assertUserPermission() {},
+      async hasUserPermission() {
+        return true;
+      },
+      async hydrateIssueGraph(issueKey: string): Promise<JiraHydrationResult> {
+        return {
+          issue_key: issueKey,
+          summary: 'Cross-linked Confluence ADR test',
+          status: 'In Progress',
+          acceptance_criteria: [{ id: 'AC-1', text: 'Follow ADR v2', required: true }],
+          neighbors: [],
+          confluence_page_ids: ['3866625'],
+          twg_used: false
+        };
+      },
+      async syncConfluenceSpecMetaProperty(meta: ConfluenceSpecMeta): Promise<ConfluenceSyncResult> {
+        syncedProps.set(meta.page_id, meta);
+        return { installed: true, degraded: false, page_id: meta.page_id, version: meta.version, title: meta.title };
+      },
+      async fetchConfluencePageSummary(pageId: string): Promise<ConfluenceSyncResult> {
+        return { installed: true, degraded: false, page_id: pageId, version: 2, title: 'DR-001 Token Spec' };
+      },
+      async readConfluencePageProperty<T = unknown>(pageId: string, key: string): Promise<ConfluencePropertyReadResult<T>> {
+        return {
+          installed: true,
+          degraded: false,
+          page_id: pageId,
+          page_version: 2,
+          page_title: 'DR-001 Token Spec',
+          value: (key === 'syncmind-spec-meta' ? syncedProps.get(pageId) : undefined) as T | undefined
+        };
+      },
+      async upsertConfluencePageProperty(pageId: string): Promise<ConfluenceSyncResult> {
+        return { installed: true, degraded: false, page_id: pageId };
+      }
+    };
+
+    const svc = new SyncMindService(repo, crossClient);
+    const byline = await svc.syncConfluenceBylineSpec('3866625', 'SYNC-88');
+    expect(byline.version).toBe(2);
+    expect(byline.degraded).toBe(false);
+
+    const pre = await svc.preflight({ issueKey: 'SYNC-88', hydrateRemote: true });
+    expect(pre.state.clock.C).toBe(2);
+    expect(pre.state.confluence_adr_refs.some((r) => r.page_id === '3866625' && r.version === 2)).toBe(true);
+  });
 });
 
 describe('MCP & Rovo Action Handlers (Full 5-Tool + Shadow Audit Contract)', () => {

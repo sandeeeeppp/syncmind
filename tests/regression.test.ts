@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const forgeMocks = vi.hoisted(() => {
@@ -71,7 +73,9 @@ vi.mock('@forge/kvs', () => ({
 
 import {
   ForgeAtlassianClient,
+  parseIssueKeyFromWebUrl,
   PermissionDeniedError,
+  type AccessibleJiraProject,
   type AtlassianClient,
   type AuthMode,
   type ConfluencePropertyReadResult,
@@ -567,5 +571,221 @@ describe('Regression (e): Read-only non-mutation, EDIT_ISSUES authz, stale Shado
       svc
     );
     expect(pre.issue_key).toBe('SYNC-303');
+  });
+});
+
+describe('Regression (f): Live TWG schema/op naming, MCP URL consistency, secret-scan safety & fresh-site degradation', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it('enforces [company]_[operation] TWG query names, excludes JiraWorkItem.title, and extracts multi-edge siblings via key + webUrl fallback', async () => {
+    const client = new ForgeAtlassianClient();
+    const capturedQueries: string[] = [];
+
+    forgeMocks.asUserRequestJira.mockImplementation(async (url: string) => {
+      if (url.includes('/remotelink')) {
+        return jsonRes([
+          { object: { url: 'https://site.atlassian.net/wiki/spaces/ENG/pages/9001/ADR-14', title: 'ADR-14' } }
+        ]);
+      }
+      if (url.includes('/issue/SYNC-10?')) {
+        return jsonRes({
+          id: '10010',
+          fields: {
+            summary: 'Primary ticket',
+            status: { name: 'In Progress' },
+            description: '- AC-1: Verify TWG siblings',
+            project: { id: '10001', key: 'SYNC' },
+            issuelinks: []
+          }
+        });
+      }
+      return jsonRes({}, 404);
+    });
+
+    forgeMocks.asUserRequestTeamworkGraph.mockImplementation(async (query: string) => {
+      capturedQueries.push(query);
+      expect(query).toMatch(/^\s*query\s+[a-z0-9]{3,}_[a-zA-Z0-9]{4,}/);
+      expect(query).not.toMatch(/\bjiraWorkItem\b/);
+      expect(query).not.toMatch(/\btitle\b/);
+
+      if (query.includes('jiraSpaceWorkItems')) {
+        return jsonRes({
+          data: {
+            jiraSpaceWorkItems: {
+              edges: [
+                {
+                  node: {
+                    id: 'ari:cloud:jira:cloud-1234:issue/10010',
+                    key: 'SYNC-10',
+                    summary: 'Primary ticket',
+                    webUrl: 'https://site.atlassian.net/browse/SYNC-10',
+                    status: { name: 'In Progress' }
+                  }
+                },
+                {
+                  node: {
+                    id: 'ari:cloud:jira:cloud-1234:issue/10014',
+                    key: 'SYNC-14',
+                    summary: 'Session store contract',
+                    webUrl: 'https://site.atlassian.net/browse/SYNC-14',
+                    status: { name: 'To Do' }
+                  }
+                },
+                {
+                  node: {
+                    id: 'ari:cloud:jira:cloud-1234:issue/10015',
+                    summary: 'WebUrl fallback sibling',
+                    webUrl: 'https://site.atlassian.net/browse/SYNC-15',
+                    status: { name: 'In Review' }
+                  }
+                }
+              ]
+            }
+          }
+        });
+      }
+
+      return jsonRes({
+        data: {
+          confluencePageContributors: {
+            edges: [{ node: { id: 'ari:cloud:identity::account/acc-22', accountId: 'acc-22', name: 'Dana' } }]
+          }
+        }
+      });
+    });
+
+    const res = await client.hydrateIssueGraph('SYNC-10');
+    expect(capturedQueries.some((q) => q.includes('syncmind_spaceWorkItems'))).toBe(true);
+    expect(capturedQueries.some((q) => q.includes('syncmind_pageContributors'))).toBe(true);
+    expect(res.twg_used).toBe(true);
+    expect(res.neighbors.some((n) => n.key === 'SYNC-10')).toBe(false);
+    expect(res.neighbors.find((n) => n.key === 'SYNC-14')).toMatchObject({
+      type: 'jira_issue',
+      hop: 2,
+      relation: 'same_space_twg',
+      title: 'Session store contract',
+      source: 'twg'
+    });
+    expect(res.neighbors.find((n) => n.key === 'SYNC-15')).toMatchObject({
+      type: 'jira_issue',
+      hop: 2,
+      relation: 'same_space_twg',
+      title: 'WebUrl fallback sibling',
+      source: 'twg'
+    });
+    expect(parseIssueKeyFromWebUrl('https://one-atlas-gpnz.atlassian.net/browse/PROJ-42')).toBe('PROJ-42');
+  });
+
+  it('keeps the manifest app UUID MCP endpoint consistent across UI/docs and avoids continuous fake secret literals', () => {
+    const rootDir = path.resolve(__dirname, '..');
+    const manifest = fs.readFileSync(path.join(rootDir, 'manifest.yml'), 'utf8');
+    const match = /ari:cloud:ecosystem::app\/([0-9a-f-]{36})/i.exec(manifest);
+    expect(match?.[1]).toBeTruthy();
+    const expectedMcpUrl = `https://mcp.atlassian.com/forge/${match![1]}`;
+
+    const filesToCheck = [
+      'static/syncmind-ui/src/components/ProjectPageView.tsx',
+      'README.md',
+      'JUDGES.md',
+      'DEVPOST_SUBMISSION.md',
+      'docs/syncmind-mcp-client/SKILL.md'
+    ];
+    for (const rel of filesToCheck) {
+      const content = fs.readFileSync(path.join(rootDir, rel), 'utf8');
+      expect(content).toContain(expectedMcpUrl);
+    }
+
+    const secretLiteralGuard = /\b(?:ATATT3x[A-Za-z0-9]{10,}|AKIA[A-Z0-9]{10,})\b/;
+    const scanDirs = ['src', 'tests'];
+    for (const dir of scanDirs) {
+      const stack = [path.join(rootDir, dir)];
+      while (stack.length > 0) {
+        const cur = stack.pop()!;
+        for (const entry of fs.readdirSync(cur, { withFileTypes: true })) {
+          const full = path.join(cur, entry.name);
+          if (entry.isDirectory()) {
+            stack.push(full);
+          } else if (entry.isFile() && /\.(ts|tsx)$/.test(entry.name)) {
+            const text = fs.readFileSync(full, 'utf8');
+            expect(secretLiteralGuard.test(text)).toBe(false);
+          }
+        }
+      }
+    }
+  });
+
+  it('degrades gracefully on fresh blank Jira projects (NEWPROJ) with 0 accessible spaces and absent Confluence', async () => {
+    const store = new MemoryKvsStore();
+    const repo = new SyncMindRepository(store);
+
+    const freshClient: AtlassianClient = {
+      async assertUserPermission(target, perms) {
+        if (!target.projectKey && !target.issueKey && perms.includes('BROWSE_PROJECTS')) {
+          throw new PermissionDeniedError('No spaces on site yet');
+        }
+      },
+      async hasUserPermission(target, perms) {
+        if (!target.projectKey && !target.issueKey && perms.includes('BROWSE_PROJECTS')) {
+          return false;
+        }
+        return true;
+      },
+      async listAccessibleProjects(): Promise<AccessibleJiraProject[]> {
+        return [];
+      },
+      async hydrateIssueGraph(issueKey: string): Promise<JiraHydrationResult> {
+        return {
+          issue_key: issueKey,
+          summary: 'Fresh issue',
+          status: 'To Do',
+          acceptance_criteria: [],
+          neighbors: [],
+          confluence_page_ids: ['404999'],
+          twg_used: false,
+          twg_fallback_reason: 'TWG unavailable'
+        };
+      },
+      async syncConfluenceSpecMetaProperty(meta): Promise<ConfluenceSyncResult> {
+        return { installed: false, degraded: true, page_id: meta.page_id, reason: 'Confluence absent' };
+      },
+      async fetchConfluencePageSummary(pageId): Promise<ConfluenceSyncResult> {
+        return { installed: false, degraded: true, page_id: pageId, reason: 'Confluence absent' };
+      },
+      async readConfluencePageProperty<T = unknown>(pageId: string): Promise<ConfluencePropertyReadResult<T>> {
+        return { installed: false, degraded: true, page_id: pageId, reason: 'Confluence absent' };
+      },
+      async upsertConfluencePageProperty(pageId): Promise<ConfluenceSyncResult> {
+        return { installed: false, degraded: true, page_id: pageId, reason: 'Confluence absent' };
+      }
+    };
+
+    const svc = new SyncMindService(repo, freshClient);
+    const resolver = createUiResolver(svc, repo, freshClient);
+
+    const projectsRes = (await resolver({
+      call: { functionKey: 'getAccessibleProjects', payload: {} },
+      context: {} as never
+    })) as { projects: AccessibleJiraProject[] };
+    expect(projectsRes.projects).toEqual([]);
+
+    const sandboxRes = (await resolver({
+      call: { functionKey: 'runSandboxSimulation', payload: {} },
+      context: {} as never
+    })) as { epochs: unknown[] };
+    expect(sandboxRes.epochs).toHaveLength(4);
+
+    const panelRes = (await resolver({
+      call: { functionKey: 'getIssuePanelData', payload: { issueKey: 'NEWPROJ-1' } },
+      context: {} as never
+    })) as {
+      issue_key: string;
+      state: IssueMemoryState;
+      confluence_status: ConfluenceSyncResult | null;
+    };
+    expect(panelRes.issue_key).toBe('NEWPROJ-1');
+    expect(panelRes.state.last_receipt).toBeNull();
+    expect(panelRes.confluence_status).toMatchObject({ installed: false, degraded: true });
   });
 });

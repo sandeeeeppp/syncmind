@@ -49,7 +49,7 @@
   2. `DEVPOST_SUBMISSION.md`, `DEMO_SCRIPT_3MIN.md`, `README.md`, and `JUDGES.md` are cohesive, accurate, and match live `v3.3.0+`.
 
 ### `[P1-5]` Regression Tests for All Live Bugs Caught Today
-- **Status:** `IN_PROGRESS` (assigned to `@builder-2` — includes `[P1-5a]` 4 regression test additions)
+- **Status:** `DONE` (verified by `@verifier-2` #60: 5 new regression tests passing, `38/38` Vitest total, deployed `development [3.6.0]` & `production [2.1.0]` both *Runs on Atlassian* eligible)
 - **Owner:** `@builder`
 - **Scope:**
   - Expand automated Vitest suite covering every live bug discovered today:
