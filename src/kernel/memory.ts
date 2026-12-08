@@ -150,7 +150,7 @@ export function tokenizeText(text: string): string[] {
   const cleaned = normalizeContractions(String(text ?? ''))
     .replace(/[^a-z0-9_./:-]+/g, ' ')
     .split(/\s+/)
-    .map((t) => t.trim())
+    .map((t) => t.trim().replace(/\.+$/, ''))
     .filter((t) => t.length >= 2 && !STOP_WORDS.has(t));
   return Array.from(new Set(cleaned));
 }
@@ -173,7 +173,7 @@ export interface PolarityAnalysis {
 
 function splitClauses(normalizedText: string): string[] {
   return normalizedText
-    .split(/[;.]|\s+(?:and|but)\s+|,\s+(?=(?:do|does|did|never|not|no|avoid|disable|enable|use|keep|remove|drop|allow|forbid|prohibit|require|skip)\b)/)
+    .split(/;|\.(?=\s|$)|\s+(?:and|but)\s+|,\s+(?=(?:do|does|did|never|not|no|avoid|disable|enable|use|keep|remove|drop|allow|forbid|prohibit|require|skip)\b)/)
     .map((c) => c.trim())
     .filter(Boolean);
 }
@@ -182,7 +182,7 @@ function analyzeSingleClause(clauseText: string): ClausePolarity {
   const rawTokens = clauseText
     .replace(/[^a-z0-9_./:-]+/g, ' ')
     .split(/\s+/)
-    .map((t) => t.trim())
+    .map((t) => t.trim().replace(/\.+$/, ''))
     .filter((t) => t.length >= 2);
 
   let negationCount = 0;
@@ -519,18 +519,33 @@ export function reconcileMemoryBatch(
           target.invalid_at = nowIso;
 
           // Clean up any complementary active atom that only existed as the conflict counterpart of `target`
+          // (in either direction of conflicts_with_id), while preserving DO_NOT_RETRY guardrails unless replaced by NEGATIVE_KNOWLEDGE.
           for (const sibling of atoms) {
+            const siblingEligible =
+              sibling.status === 'ACTIVE' ||
+              (sibling.status === 'DO_NOT_RETRY' && kind === 'NEGATIVE_KNOWLEDGE');
+            const isLinkedConflictSibling =
+              sibling.conflicts_with_id === target.id || target.conflicts_with_id === sibling.id;
             if (
               sibling.id !== target.id &&
               sibling.normalized_key === normalizedKey &&
-              sibling.status === 'ACTIVE' &&
-              sibling.conflicts_with_id === target.id &&
+              siblingEligible &&
+              isLinkedConflictSibling &&
               !detectPolarityConflict(sibling.statement, statement, { sameSymbolScope: true }).conflict
             ) {
               sibling.status = 'SUPERSEDED';
               sibling.invalid_at = nowIso;
             }
           }
+
+          const remainingConflict = atoms.find(
+            (other) =>
+              other.id !== target.id &&
+              other.normalized_key === normalizedKey &&
+              (other.status === 'ACTIVE' || other.status === 'DO_NOT_RETRY') &&
+              (kind === other.kind || (isDirectiveKind(kind) && isDirectiveKind(other.kind))) &&
+              detectPolarityConflict(other.statement, statement, { sameSymbolScope: true }).conflict
+          );
 
           const newId = deterministicAtomId(normalizedKey, clock, index, atoms);
           atoms.push({
@@ -549,6 +564,7 @@ export function reconcileMemoryBatch(
             passport: { ...passport },
             clock: { ...clock },
             supersedes_id: target.id,
+            ...(remainingConflict ? { conflicts_with_id: remainingConflict.id } : {}),
             ...(kind === 'NEGATIVE_KNOWLEDGE'
               ? {
                   attempt_signature: rawInput.attempt_signature,

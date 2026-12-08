@@ -175,10 +175,22 @@ export class ForgeKvsStore implements KeyValueStore {
           `Optimistic lock collision on "${primaryKey}" (expected revision ${expectedRevision}, actual ${actualRev}).`
         );
       }
+      const currentLock = await kvs.get<{ owner?: string; expiresAt?: number }>(lockKey);
+      if (
+        currentLock?.owner !== lockOwner ||
+        (typeof currentLock.expiresAt === 'number' && Date.now() > currentLock.expiresAt)
+      ) {
+        throw new OptimisticLockError(
+          `Write lock on "${primaryKey}" expired or was preempted before commit.`
+        );
+      }
       await this.transactSetMany(items);
     } finally {
       try {
-        await kvs.delete(lockKey);
+        const currentLock = await kvs.get<{ owner?: string }>(lockKey);
+        if (currentLock?.owner === lockOwner) {
+          await kvs.delete(lockKey);
+        }
       } catch {
         // TTL guarantees cleanup even if delete fails
       }

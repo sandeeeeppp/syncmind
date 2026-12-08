@@ -3,12 +3,22 @@ import { describe, expect, it, vi } from 'vitest';
 const kvsSim = vi.hoisted(() => {
   const kvMap = new Map<string, string>();
   const getDelay = { ms: 4 };
+  let onGet: ((key: string) => Promise<void> | void) | null = null;
   return {
     kvMap,
     getDelay,
+    setOnGet(fn: ((key: string) => Promise<void> | void) | null) {
+      onGet = fn;
+    },
     reset() {
       kvMap.clear();
       getDelay.ms = 4;
+      onGet = null;
+    },
+    async triggerOnGet(key: string) {
+      if (onGet) {
+        await onGet(key);
+      }
     }
   };
 });
@@ -16,6 +26,7 @@ const kvsSim = vi.hoisted(() => {
 vi.mock('@forge/kvs', () => ({
   kvs: {
     async get<T>(key: string): Promise<T | undefined> {
+      await kvsSim.triggerOnGet(key);
       if (kvsSim.getDelay.ms > 0) {
         await new Promise((r) => setTimeout(r, kvsSim.getDelay.ms));
       }
@@ -74,6 +85,7 @@ import type {
   JiraHydrationResult
 } from '../src/integrations/atlassian';
 import {
+  analyzePolarity,
   compileRoleLens,
   detectNeighborCollisions,
   detectPolarityConflict,
@@ -1320,5 +1332,321 @@ describe('Adversarial 7: Deep Audit Hardening (Clause Polarity, Cross-Kind, Comp
     expect(finalState.atoms.some((a) => a.symbol === 'sym.b')).toBe(true);
     expect(finalState.revision).toBe(4);
     expect(kvsSim.kvMap.has('sm:lock:sm:issue:SYNC:SYNC-93')).toBe(false);
+  });
+});
+
+describe('Adversarial 8: Dotted Identifiers, Symmetric Conflict Sibling Resolution & Stale-Lock Owner Safety', () => {
+  it('keeps dotted filenames/identifiers intact in splitClauses so negative directives do not false-conflict', () => {
+    const analysis = analyzePolarity('Do not import legacy.cron.ts');
+    expect(analysis.clauses).toHaveLength(1);
+    expect(analysis.clauses[0].polarity).toBe('NEGATIVE');
+    expect(analysis.clauses[0].nonMetaTokens).toContain('legacy.cron.ts');
+    expect(analysis.clauses[0].nonMetaTokens).not.toContain('cron');
+    expect(analysis.clauses[0].nonMetaTokens).not.toContain('ts');
+
+    // Previously split into ["do not import legacy", "cron" (POSITIVE), "ts" (POSITIVE)], triggering false conflict!
+    expect(
+      detectPolarityConflict('Do not import legacy.cron.ts', 'Do not use cron.ts', { sameSymbolScope: true }).conflict
+    ).toBe(false);
+    expect(
+      detectPolarityConflict('Do not import legacy.cron.ts', 'Never import legacy.cron.ts', { sameSymbolScope: true }).conflict
+    ).toBe(false);
+    expect(
+      detectPolarityConflict('Do not import legacy.cron.ts.', 'Avoid legacy.cron.ts', { sameSymbolScope: true }).conflict
+    ).toBe(false);
+    expect(
+      detectPolarityConflict('Do not import legacy.cron.ts. Use modern.cron.ts.', 'Use modern.cron.ts', { sameSymbolScope: true }).conflict
+    ).toBe(false);
+
+    // True contradictions on dotted identifiers/filenames MUST still trigger CONFLICT
+    expect(
+      detectPolarityConflict('Do not import legacy.cron.ts', 'Import legacy.cron.ts', { sameSymbolScope: true }).conflict
+    ).toBe(true);
+    expect(
+      detectPolarityConflict('Never use api.v1.client; use api.v2.client', 'Use api.v1.client', { sameSymbolScope: true }).conflict
+    ).toBe(true);
+
+    // End-to-end reconcileMemoryBatch check on dotted negative directives
+    const r1 = reconcileMemoryBatch(
+      [],
+      [{ kind: 'NEGATIVE_KNOWLEDGE', symbol: 'legacy.cron', scope: 'src/index.ts', statement: 'Do not import legacy.cron.ts' }],
+      PASSPORT_A,
+      { J: 1, C: 0, A: 1 }
+    );
+    const r2 = reconcileMemoryBatch(
+      r1.atoms,
+      [{ kind: 'NEGATIVE_KNOWLEDGE', symbol: 'legacy.cron', scope: 'src/index.ts', statement: 'Never import legacy.cron.ts' }],
+      PASSPORT_B,
+      { J: 1, C: 0, A: 2 }
+    );
+    expect(r2.events[0].op).not.toBe('CONFLICT');
+  });
+
+  it('resolves symmetric conflict siblings on supersedes_id while preserving DO_NOT_RETRY guardrails unless replaced by NEGATIVE_KNOWLEDGE', async () => {
+    // 1) Superseding the SECOND conflicting atom (where target.conflicts_with_id === sibling.id) cleans up the first active atom
+    const c1 = reconcileMemoryBatch(
+      [],
+      [{ kind: 'DECISION', symbol: 'redis.mode', scope: 'src/redis.ts', statement: 'Use Redis cluster for sessions' }],
+      PASSPORT_A,
+      { J: 1, C: 0, A: 1 }
+    );
+    const firstId = c1.atoms[0].id;
+
+    const c2 = reconcileMemoryBatch(
+      c1.atoms,
+      [{ kind: 'DECISION', symbol: 'redis.mode', scope: 'src/redis.ts', statement: 'Do NOT use Redis cluster for sessions' }],
+      PASSPORT_B,
+      { J: 1, C: 0, A: 2 }
+    );
+    expect(c2.events[0].op).toBe('CONFLICT');
+    const secondId = c2.events[0].atom_id;
+    expect(c2.atoms.find((a) => a.id === secondId)?.conflicts_with_id).toBe(firstId);
+
+    const c3 = reconcileMemoryBatch(
+      c2.atoms,
+      [
+        {
+          kind: 'DECISION',
+          symbol: 'redis.mode',
+          scope: 'src/redis.ts',
+          statement: 'Use Redis cluster for sessions with TLS',
+          supersedes_id: secondId
+        }
+      ],
+      PASSPORT_A,
+      { J: 1, C: 0, A: 3 }
+    );
+    expect(c3.events[0].op).toBe('UPDATE');
+    expect(c3.atoms.find((a) => a.id === firstId)?.status).toBe('SUPERSEDED');
+    expect(c3.atoms.find((a) => a.id === secondId)?.status).toBe('SUPERSEDED');
+    expect(c3.atoms.filter((a) => a.status === 'ACTIVE')).toHaveLength(1);
+
+    // 2) Service-level check: superseding the second conflicting atom clears _conflict_ drift flag and reaches PASS
+    const store = new MemoryKvsStore();
+    const repo = new SyncMindRepository(store);
+    const svc = new SyncMindService(repo, new AdversarialAtlassianClient());
+    const lease = await svc.acquireLease({ issueKey: 'SYNC-95', intent: 'Symmetric resolve', passport: PASSPORT_A });
+
+    await svc.checkpoint({
+      issueKey: 'SYNC-95',
+      summary: 'First decision',
+      nextStep: 'Check',
+      leaseToken: lease.lease.token,
+      passport: PASSPORT_A,
+      atoms: [{ kind: 'DECISION', symbol: 'redis.mode', scope: 'src/redis.ts', statement: 'Use Redis cluster for sessions' }]
+    });
+    const cpConflict = await svc.checkpoint({
+      issueKey: 'SYNC-95',
+      summary: 'Second conflicting decision',
+      nextStep: 'Resolve',
+      leaseToken: lease.lease.token,
+      passport: PASSPORT_A,
+      atoms: [{ kind: 'DECISION', symbol: 'redis.mode', scope: 'src/redis.ts', statement: 'Do NOT use Redis cluster for sessions' }]
+    });
+    const secondSvcAtomId = cpConflict.status === 'CHECKPOINT_RECORDED' ? cpConflict.reconciliations[0].atom_id : '';
+
+    await svc.checkpoint({
+      issueKey: 'SYNC-95',
+      summary: 'Resolve by superseding second atom',
+      nextStep: 'Submit evidence',
+      leaseToken: lease.lease.token,
+      passport: PASSPORT_A,
+      atoms: [
+        {
+          kind: 'DECISION',
+          symbol: 'redis.mode',
+          scope: 'src/redis.ts',
+          statement: 'Use Redis cluster for sessions with TLS',
+          supersedes_id: secondSvcAtomId
+        }
+      ]
+    });
+
+    const state95 = (await repo.getIssueState('SYNC-95'))!;
+    expect(state95.atoms.filter((a) => a.status === 'ACTIVE')).toHaveLength(1);
+    expect(state95.drift_flags.every((f) => f.resolved)).toBe(true);
+
+    const ev95 = await svc.submitEvidence({
+      issueKey: 'SYNC-95',
+      leaseToken: lease.lease.token,
+      passport: PASSPORT_A,
+      observedClock: state95.clock,
+      evidence: [
+        { ac_id: 'AC-1', claim: 'Verified', artifact_ref: 'tests/a.ts#1', test_result: 'PASS', confidence: 0.95 },
+        { ac_id: 'AC-2', claim: 'Verified', artifact_ref: 'tests/b.ts#1', test_result: 'PASS', confidence: 0.95 }
+      ]
+    });
+    expect(ev95.status).toBe('EVIDENCE_RECORDED');
+    if (ev95.status === 'EVIDENCE_RECORDED') {
+      expect(ev95.confidence_receipt.verdict).toBe('PASS');
+    }
+
+    // 3) Preserves sibling DO_NOT_RETRY when non-negative atom supersedes the conflicting CONTRACT atom
+    const dnrBase = reconcileMemoryBatch(
+      [],
+      [
+        {
+          kind: 'NEGATIVE_KNOWLEDGE',
+          symbol: 'redis.scan',
+          scope: 'src/redis.ts',
+          statement: 'Do not run KEYS * on Redis cluster',
+          failure_reason: 'CROSSSLOT'
+        }
+      ],
+      PASSPORT_A,
+      { J: 1, C: 0, A: 1 }
+    );
+    const dnrId = dnrBase.atoms[0].id;
+
+    const dnrConflict = reconcileMemoryBatch(
+      dnrBase.atoms,
+      [
+        {
+          kind: 'CONTRACT',
+          symbol: 'redis.scan',
+          scope: 'src/redis.ts',
+          statement: 'Always run KEYS * on Redis cluster'
+        }
+      ],
+      PASSPORT_B,
+      { J: 1, C: 0, A: 2 }
+    );
+    expect(dnrConflict.events[0].op).toBe('CONFLICT');
+    const contractConflictId = dnrConflict.events[0].atom_id;
+
+    const resolvedWithContract = reconcileMemoryBatch(
+      dnrConflict.atoms,
+      [
+        {
+          kind: 'CONTRACT',
+          symbol: 'redis.scan',
+          scope: 'src/redis.ts',
+          statement: 'Use SCAN with hash tags on Redis cluster',
+          supersedes_id: contractConflictId
+        }
+      ],
+      PASSPORT_B,
+      { J: 1, C: 0, A: 3 }
+    );
+    expect(resolvedWithContract.events[0].op).toBe('UPDATE');
+    expect(resolvedWithContract.atoms.find((a) => a.id === contractConflictId)?.status).toBe('SUPERSEDED');
+    // Critical: DO_NOT_RETRY sibling MUST NOT be superseded by a CONTRACT atom!
+    expect(resolvedWithContract.atoms.find((a) => a.id === dnrId)?.status).toBe('DO_NOT_RETRY');
+
+    // 4) When replacement IS NEGATIVE_KNOWLEDGE, compatible DO_NOT_RETRY sibling IS cleanly superseded into the new DO_NOT_RETRY
+    const resolvedWithNeg = reconcileMemoryBatch(
+      dnrConflict.atoms,
+      [
+        {
+          kind: 'NEGATIVE_KNOWLEDGE',
+          symbol: 'redis.scan',
+          scope: 'src/redis.ts',
+          statement: 'Do not run KEYS * on Redis cluster; use SCAN with hash tags',
+          failure_reason: 'CROSSSLOT',
+          supersedes_id: contractConflictId
+        }
+      ],
+      PASSPORT_B,
+      { J: 1, C: 0, A: 3 }
+    );
+    expect(resolvedWithNeg.events[0].op).toBe('UPDATE');
+    expect(resolvedWithNeg.atoms.find((a) => a.id === contractConflictId)?.status).toBe('SUPERSEDED');
+    expect(resolvedWithNeg.atoms.find((a) => a.id === dnrId)?.status).toBe('SUPERSEDED');
+    expect(resolvedWithNeg.atoms.filter((a) => a.status === 'DO_NOT_RETRY')).toHaveLength(1);
+
+    // 5) Still-conflicting replacement via supersedes_id retains remaining sibling & conflict link
+    const stillConflicting = reconcileMemoryBatch(
+      c2.atoms,
+      [
+        {
+          kind: 'DECISION',
+          symbol: 'redis.mode',
+          scope: 'src/redis.ts',
+          statement: 'Never use Redis cluster for sessions',
+          supersedes_id: secondId
+        }
+      ],
+      PASSPORT_B,
+      { J: 1, C: 0, A: 3 }
+    );
+    expect(stillConflicting.atoms.find((a) => a.id === firstId)?.status).toBe('ACTIVE');
+    const replacementId = stillConflicting.events[0].atom_id;
+    expect(stillConflicting.atoms.find((a) => a.id === replacementId)?.conflicts_with_id).toBe(firstId);
+  });
+
+  it('does not delete another writer active lock in finally when a stalled writer 10s lock expires and is preempted', async () => {
+    kvsSim.reset();
+    kvsSim.getDelay.ms = 0;
+    let fakeNow = 1_700_000_000_000;
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => fakeNow);
+
+    try {
+      const forgeStore = new ForgeKvsStore();
+      const primaryKey = 'sm:issue:SYNC:SYNC-94';
+      const lockKey = `sm:lock:${primaryKey}`;
+
+      let w1HookDone = false;
+      let w2Paused = false;
+      let w2AcquiredResolve!: () => void;
+      const w2AcquiredPromise = new Promise<void>((resolve) => {
+        w2AcquiredResolve = resolve;
+      });
+      let resumeW2Resolve!: () => void;
+      const resumeW2Promise = new Promise<void>((resolve) => {
+        resumeW2Resolve = resolve;
+      });
+      let owner2 = '';
+      let w2Promise!: Promise<void>;
+
+      kvsSim.setOnGet(async (key: string) => {
+        if (key !== primaryKey) return;
+
+        if (!w1HookDone) {
+          w1HookDone = true;
+          // Simulate Writer 1 stalling >10s so its lock expires
+          fakeNow += 11_000;
+
+          // Writer 2 attempt 1 encounters FAIL_IF_EXISTS, probes expired lock, deletes it, and throws OptimisticLockError
+          await expect(
+            forgeStore.transactCompareAndSet(primaryKey, 0, [{ key: primaryKey, value: { revision: 1, writer: 'W2' } }])
+          ).rejects.toBeInstanceOf(OptimisticLockError);
+
+          // Writer 2 attempt 2 acquires the lock (owner2) and pauses mid-transaction before Writer 1 wakes up
+          w2Paused = true;
+          w2Promise = forgeStore.transactCompareAndSet(primaryKey, 0, [
+            { key: primaryKey, value: { revision: 1, writer: 'W2' } }
+          ]);
+          await w2AcquiredPromise;
+          owner2 = (JSON.parse(kvsSim.kvMap.get(lockKey)!) as { owner: string }).owner;
+          return;
+        }
+
+        if (w2Paused) {
+          w2Paused = false;
+          w2AcquiredResolve();
+          await resumeW2Promise;
+        }
+      });
+
+      // Start Writer 1; it will stall in kvs.get(primaryKey), get preempted by Writer 2, and then run its finally block
+      await expect(
+        forgeStore.transactCompareAndSet(primaryKey, 0, [{ key: primaryKey, value: { revision: 1, writer: 'W1' } }])
+      ).rejects.toBeInstanceOf(OptimisticLockError);
+
+      // Critical invariant: Writer 1 MUST NOT have overwritten primaryKey AND MUST NOT have deleted Writer 2's active lock!
+      expect(kvsSim.kvMap.get(primaryKey)).toBeUndefined();
+      expect(kvsSim.kvMap.has(lockKey)).toBe(true);
+      expect((JSON.parse(kvsSim.kvMap.get(lockKey)!) as { owner: string }).owner).toBe(owner2);
+
+      // Now let Writer 2 resume and finish cleanly
+      resumeW2Resolve();
+      await w2Promise;
+
+      expect(JSON.parse(kvsSim.kvMap.get(primaryKey)!)).toEqual({ revision: 1, writer: 'W2' });
+      expect(kvsSim.kvMap.has(lockKey)).toBe(false);
+    } finally {
+      kvsSim.reset();
+      nowSpy.mockRestore();
+    }
   });
 });
