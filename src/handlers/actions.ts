@@ -106,13 +106,15 @@ function unwrapPayload(raw: unknown): Record<string, unknown> {
   }
   if (!root || typeof root !== 'object' || Array.isArray(root)) return {};
   const rec = root as Record<string, unknown>;
-  const wrapperCandidate = rec.payload ?? (rec.issueKey === undefined && rec.issue_key === undefined ? rec.arguments : undefined);
+  const wrapperCandidate =
+    rec.payload ??
+    (rec.issueKey === undefined && rec.issue_key === undefined ? rec.arguments ?? rec.input : undefined);
   if (wrapperCandidate !== undefined) {
     const inner = typeof wrapperCandidate === 'string'
       ? parseSloppyJson(wrapperCandidate, 'payload')
       : { ok: true as const, value: wrapperCandidate };
     if (inner.ok && inner.value && typeof inner.value === 'object' && !Array.isArray(inner.value)) {
-      return inner.value as Record<string, unknown>;
+      return { ...rec, ...(inner.value as Record<string, unknown>) };
     }
   }
   return rec;
@@ -147,6 +149,10 @@ function extractPassport(p: Record<string, unknown>, context?: Record<string, un
       ? (parsedRes.value as Record<string, unknown>)
       : {};
   const merged = { ...parsed, ...nestedObj };
+  const principal =
+    context?.principal && typeof context.principal === 'object'
+      ? (context.principal as Record<string, unknown>)
+      : undefined;
   return {
     client: nonEmptyStr(p.client) ?? nonEmptyStr(merged.client) ?? 'rovo-mcp-client',
     model: nonEmptyStr(p.model) ?? nonEmptyStr(merged.model) ?? 'agent-model',
@@ -156,6 +162,7 @@ function extractPassport(p: Record<string, unknown>, context?: Record<string, un
       nonEmptyStr(merged.session_id) ??
       nonEmptyStr(merged.sessionId) ??
       nonEmptyStr(context?.accountId) ??
+      nonEmptyStr(principal?.accountId) ??
       'mcp-session'
   };
 }
@@ -337,7 +344,22 @@ function parseAtomsList(p: Record<string, unknown>): ParseResult<IncomingAtomInp
       obj = inner.value;
     }
     if (!obj || typeof obj !== 'object' || Array.isArray(obj)) continue;
-    normalized.push(obj as IncomingAtomInput);
+    const rec = obj as Record<string, unknown>;
+    const validAt = rec.valid_at ?? rec.validAt;
+    const explicitInv = rec.explicit_invalidate ?? rec.explicitInvalidate;
+    const supersedesId = rec.supersedes_id ?? rec.supersedesId;
+    const attemptSig = rec.attempt_signature ?? rec.attemptSignature;
+    const failureReason = rec.failure_reason ?? rec.failureReason;
+    normalized.push({
+      ...(rec as unknown as IncomingAtomInput),
+      ...(typeof validAt === 'string' ? { valid_at: validAt } : {}),
+      ...(explicitInv !== undefined
+        ? { explicit_invalidate: parseBooleanFlag(explicitInv, false) }
+        : {}),
+      ...(typeof supersedesId === 'string' ? { supersedes_id: supersedesId } : {}),
+      ...(typeof attemptSig === 'string' ? { attempt_signature: attemptSig } : {}),
+      ...(typeof failureReason === 'string' ? { failure_reason: failureReason } : {})
+    });
   }
 
   if (rawItems.length > 0 && normalized.length === 0) {

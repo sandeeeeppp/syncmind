@@ -4,16 +4,26 @@ const kvsSim = vi.hoisted(() => {
   const kvMap = new Map<string, string>();
   const getDelay = { ms: 4 };
   let onGet: ((key: string) => Promise<void> | void) | null = null;
+  let setErrorOnce: Error | null = null;
   return {
     kvMap,
     getDelay,
     setOnGet(fn: ((key: string) => Promise<void> | void) | null) {
       onGet = fn;
     },
+    setNextSetError(err: Error | null) {
+      setErrorOnce = err;
+    },
+    consumeSetError() {
+      const e = setErrorOnce;
+      setErrorOnce = null;
+      return e;
+    },
     reset() {
       kvMap.clear();
       getDelay.ms = 4;
       onGet = null;
+      setErrorOnce = null;
     },
     async triggerOnGet(key: string) {
       if (onGet) {
@@ -34,6 +44,10 @@ vi.mock('@forge/kvs', () => ({
       return raw === undefined ? undefined : (JSON.parse(raw) as T);
     },
     async set(key: string, value: unknown, options?: { keyPolicy?: string }) {
+      const injected = kvsSim.consumeSetError();
+      if (injected) {
+        throw injected;
+      }
       // Atomic check-and-insert for FAIL_IF_EXISTS before any await!
       if (options?.keyPolicy === 'FAIL_IF_EXISTS' && kvsSim.kvMap.has(key)) {
         const err = new Error('Key already exists') as Error & {
@@ -1648,5 +1662,306 @@ describe('Adversarial 8: Dotted Identifiers, Symmetric Conflict Sibling Resoluti
       kvsSim.reset();
       nowSpy.mockRestore();
     }
+  });
+});
+
+describe('Adversarial 9: Conjunction/Abbreviation/Curly-Quote Polarity, Multi-Reaper Lock Race, Quoted Budget & Drift Prefix Safety', () => {
+  it('handles noun conjunctions, abbreviations, curly apostrophes, and trailing colons accurately in polarity detection', () => {
+    // Noun conjunctions must NOT split into POSITIVE orphan clauses
+    expect(
+      detectPolarityConflict('Do not use Redis and Memcached', 'Never use Memcached', { sameSymbolScope: true }).conflict
+    ).toBe(false);
+    expect(
+      detectPolarityConflict('Do not use Redis and Memcached', 'Use Memcached', { sameSymbolScope: true }).conflict
+    ).toBe(true);
+    expect(
+      detectPolarityConflict('Never store unencrypted tokens and plaintext secrets', 'Encrypt secrets', {
+        sameSymbolScope: true
+      }).conflict
+    ).toBe(false);
+
+    // Verb conjunctions STILL split into independent clauses
+    expect(
+      detectPolarityConflict('Use Postgres and avoid Redis', 'Use Redis', { sameSymbolScope: true }).conflict
+    ).toBe(true);
+    expect(
+      detectPolarityConflict('Do not use Redis and do not use Memcached', 'Never use Memcached', {
+        sameSymbolScope: true
+      }).conflict
+    ).toBe(false);
+
+    // Abbreviations (e.g., i.e.) must not split mid-sentence
+    expect(
+      detectPolarityConflict('Do not import e.g. legacy.cron.ts', 'Avoid legacy.cron.ts', {
+        sameSymbolScope: true
+      }).conflict
+    ).toBe(false);
+
+    // Curly apostrophe contractions (U+2019) & trailing colons
+    expect(
+      detectPolarityConflict('Don\u2019t use Redis cluster', 'Use Redis cluster', { sameSymbolScope: true }).conflict
+    ).toBe(true);
+    expect(
+      detectPolarityConflict('Do not use Redis:', 'Use Redis', { sameSymbolScope: true }).conflict
+    ).toBe(true);
+  });
+
+  it('prevents two contenders racing to reap an expired lock from deleting the winner active lock, and propagates non-lock 400 errors', async () => {
+    kvsSim.reset();
+    kvsSim.getDelay.ms = 0;
+    const fakeNow = 1_700_000_000_000;
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => fakeNow);
+
+    try {
+      const forgeStore = new ForgeKvsStore();
+      const primaryKey = 'sm:issue:SYNC:SYNC-96';
+      const lockKey = `sm:lock:${primaryKey}`;
+
+      // Seed an expired stale lock left behind by a crashed writer
+      kvsSim.kvMap.set(lockKey, JSON.stringify({ owner: 'dead-writer', expiresAt: fakeNow - 1000 }));
+
+      let lockReads = 0;
+      let bothReadResolve!: () => void;
+      const bothReadPromise = new Promise<void>((r) => {
+        bothReadResolve = r;
+      });
+      let w2AcquiredResolve!: () => void;
+      const w2AcquiredPromise = new Promise<void>((r) => {
+        w2AcquiredResolve = r;
+      });
+      let resumeW2Resolve!: () => void;
+      const resumeW2Promise = new Promise<void>((r) => {
+        resumeW2Resolve = r;
+      });
+      let w3ResumeResolve!: () => void;
+      const w3ResumePromise = new Promise<void>((r) => {
+        w3ResumeResolve = r;
+      });
+      let pauseW2InPrimary = false;
+
+      kvsSim.setOnGet(async (key: string) => {
+        if (key === lockKey) {
+          const cur = kvsSim.kvMap.get(lockKey);
+          const owner = cur ? (JSON.parse(cur) as { owner?: string }).owner : undefined;
+          if (owner === 'dead-writer') {
+            lockReads += 1;
+            if (lockReads === 1) {
+              // Hold W2 after reading dead-writer until W3 ALSO reads dead-writer
+              await bothReadPromise;
+            } else if (lockReads === 2) {
+              bothReadResolve();
+              // Hold W3 until W2 has reaped dead-writer and acquired its fresh lock!
+              await w3ResumePromise;
+            }
+          }
+          return;
+        }
+        if (key === primaryKey && pauseW2InPrimary) {
+          pauseW2InPrimary = false;
+          w2AcquiredResolve();
+          await resumeW2Promise;
+        }
+      });
+
+      // W2 & W3 concurrently attempt CAS against the same expired lock
+      const w2Attempt1 = forgeStore.transactCompareAndSet(primaryKey, 0, [
+        { key: primaryKey, value: { revision: 1, writer: 'W2' } }
+      ]);
+      const w3Attempt1 = forgeStore.transactCompareAndSet(primaryKey, 0, [
+        { key: primaryKey, value: { revision: 1, writer: 'W3' } }
+      ]);
+
+      await expect(w2Attempt1).rejects.toBeInstanceOf(OptimisticLockError);
+
+      // Now W2 retries and acquires the fresh active lock, pausing inside primaryKey read
+      pauseW2InPrimary = true;
+      const w2Attempt2 = forgeStore.transactCompareAndSet(primaryKey, 0, [
+        { key: primaryKey, value: { revision: 1, writer: 'W2' } }
+      ]);
+      await w2AcquiredPromise;
+      const activeOwner2 = (JSON.parse(kvsSim.kvMap.get(lockKey)!) as { owner: string }).owner;
+      expect(activeOwner2).not.toBe('dead-writer');
+
+      // Let delayed W3 finish its stale-lock catch reaper -> MUST NOT delete W2's fresh lock!
+      w3ResumeResolve();
+      await expect(w3Attempt1).rejects.toBeInstanceOf(OptimisticLockError);
+
+      expect(kvsSim.kvMap.has(lockKey)).toBe(true);
+      expect((JSON.parse(kvsSim.kvMap.get(lockKey)!) as { owner: string }).owner).toBe(activeOwner2);
+
+      // Let W2 commit cleanly
+      resumeW2Resolve();
+      await w2Attempt2;
+      expect(JSON.parse(kvsSim.kvMap.get(primaryKey)!)).toEqual({ revision: 1, writer: 'W2' });
+      expect(kvsSim.kvMap.has(lockKey)).toBe(false);
+
+      // Non-lock HTTP 400 error when no lock exists MUST NOT be masked as OptimisticLockError
+      const badReqErr = new Error('Provided request body is invalid') as Error & {
+        code?: string;
+        responseDetails?: { status?: number };
+      };
+      badReqErr.code = 'BAD_REQUEST';
+      badReqErr.responseDetails = { status: 400 };
+      kvsSim.setNextSetError(badReqErr);
+      await expect(
+        forgeStore.transactCompareAndSet(primaryKey, 1, [{ key: primaryKey, value: { revision: 2 } }])
+      ).rejects.toThrow('Provided request body is invalid');
+    } finally {
+      kvsSim.reset();
+      nowSpy.mockRestore();
+    }
+  });
+
+  it('bounds escaped-quote core_summary to tokenBudget, preserves DO_NOT_RETRY over bloated confluence_adr_refs, and avoids drift prefix collision', async () => {
+    // 1. Tight budget with quotes/backslashes in issue_summary must not exceed tokenBudget
+    const quotedState = createBlankIssueState(
+      'SYNC-97',
+      'Fix "quoted" \\path\\bug\nand "escape" expansion under tight budgets'
+    );
+    const tightQuotedLens = compileRoleLens(quotedState, {
+      role: 'implementer',
+      format: 'json',
+      tokenBudget: 14
+    });
+    expect(tightQuotedLens.estimated_tokens).toBeLessThanOrEqual(14);
+
+    // 2. Bloated confluence_adr_refs (>250 KiB) must be cleared before touching DO_NOT_RETRY
+    const store = new MemoryKvsStore();
+    const repo = new SyncMindRepository(store);
+    const bloatedConfState = createBlankIssueState('SYNC-98', 'Bloated ADR refs');
+    bloatedConfState.atoms = [
+      {
+        id: 'dnr_guard',
+        kind: 'NEGATIVE_KNOWLEDGE',
+        symbol: 'auth.legacy',
+        scope: 'src/auth.ts',
+        normalized_key: 'auth.legacy::src/auth.ts',
+        statement: 'Do not use legacy MD5 token hashing',
+        tokens: ['legacy', 'md5'],
+        valid_at: '2026-12-08T10:00:00.000Z',
+        invalid_at: null,
+        ingested_at: '2026-12-08T10:00:00.000Z',
+        status: 'DO_NOT_RETRY',
+        tier: 'CORE',
+        passport: PASSPORT_A,
+        clock: { J: 1, C: 0, A: 1 },
+        failure_reason: 'Weak digest',
+        failure_count: 1
+      }
+    ];
+    bloatedConfState.confluence_adr_refs = [
+      {
+        page_id: '9001',
+        title: 'Bloated ADR ' + 'X'.repeat(50_000),
+        version: 2,
+        updated_at: '2026-12-08T10:00:00.000Z',
+        content_hash: 'hash-1',
+        linked_issues: Array.from({ length: 15_000 }, (_, i) => `SYNC-${i}`)
+      }
+    ];
+    const saved98 = await repo.saveIssueState(bloatedConfState);
+    expect(store.byteSizeOf('sm:issue:SYNC:SYNC-98')).toBeLessThanOrEqual(MAX_KVS_VALUE_BYTES);
+    expect(saved98.atoms.filter((a) => a.status === 'DO_NOT_RETRY')).toHaveLength(1);
+
+    // 3. Drift prefix collision + camelCase supersedesId/failureReason + resolveLoop redaction count
+    const svc = new SyncMindService(repo, new AdversarialAtlassianClient());
+    const lease = await acquireLeaseAction(
+      { issueKey: 'SYNC-99', intent: 'Prefix & camelCase check', client: 'cursor', model: 'm', sessionId: 's-99' },
+      {},
+      svc
+    );
+    const cp1 = await checkpointAction(
+      {
+        issueKey: 'SYNC-99',
+        summary: 'Seed two keys',
+        nextStep: 'Conflict both',
+        leaseToken: lease.lease.token,
+        client: 'cursor',
+        model: 'm',
+        sessionId: 's-99',
+        atomsJson: JSON.stringify([
+          { kind: 'DECISION', symbol: 'db', scope: 'src/a.ts', statement: 'Use pool for db' },
+          { kind: 'DECISION', symbol: 'db', scope: 'src/a.ts.bak', statement: 'Use pool for backup' }
+        ])
+      },
+      {},
+      svc
+    );
+    const idShort = cp1.status === 'CHECKPOINT_RECORDED' ? cp1.reconciliations[0].atom_id : '';
+
+    await checkpointAction(
+      {
+        issueKey: 'SYNC-99',
+        summary: 'Contradict both keys',
+        nextStep: 'Resolve only short key',
+        leaseToken: lease.lease.token,
+        client: 'cursor',
+        model: 'm',
+        sessionId: 's-99',
+        atomsJson: JSON.stringify([
+          { kind: 'DECISION', symbol: 'db', scope: 'src/a.ts', statement: 'Do not use pool for db' },
+          { kind: 'DECISION', symbol: 'db', scope: 'src/a.ts.bak', statement: 'Do not use pool for backup' }
+        ])
+      },
+      {},
+      svc
+    );
+
+    // Resolve ONLY db::src/a.ts using camelCase supersedesId + add DNR using camelCase failureReason
+    await checkpointAction(
+      {
+        issueKey: 'SYNC-99',
+        summary: 'Resolve only short key via camelCase supersedesId',
+        nextStep: 'Resolve loop',
+        leaseToken: lease.lease.token,
+        client: 'cursor',
+        model: 'm',
+        sessionId: 's-99',
+        atomsJson: JSON.stringify([
+          {
+            kind: 'DECISION',
+            symbol: 'db',
+            scope: 'src/a.ts',
+            statement: 'Do not use pool for db; use edge proxy',
+            supersedesId: idShort
+          },
+          {
+            kind: 'NEGATIVE_KNOWLEDGE',
+            symbol: 'db.timeout',
+            scope: 'src/a.ts',
+            statement: 'Do not disable query timeout',
+            failureReason: 'Connection exhaustion'
+          }
+        ])
+      },
+      {},
+      svc
+    );
+
+    const midState = (await repo.getIssueState('SYNC-99'))!;
+    const shortFlag = midState.drift_flags.find((f) => f.reason.includes('db::src/a.ts:'));
+    const bakFlag = midState.drift_flags.find((f) => f.reason.includes('db::src/a.ts.bak:'));
+    expect(shortFlag?.resolved).toBe(true);
+    expect(bakFlag?.resolved).toBeFalsy();
+    expect(midState.atoms.find((a) => a.symbol === 'db.timeout')?.failure_reason).toBe('Connection exhaustion');
+
+    // Secret in resolveLoop resolutionSummary increments redaction_stats and does not leak
+    const fakeResolveSecret = 'ATATT3x' + 'ResolveSecretValue1234567890';
+    await resolveLoopAction(
+      {
+        issueKey: 'SYNC-99',
+        resolutionSummary: `Completed with ${fakeResolveSecret}`,
+        outcome: 'COMPLETED',
+        leaseToken: lease.lease.token,
+        client: 'cursor',
+        model: 'm',
+        sessionId: 's-99'
+      },
+      {},
+      svc
+    );
+    const finalState = (await repo.getIssueState('SYNC-99'))!;
+    expect(finalState.redaction_stats.total_redactions).toBeGreaterThanOrEqual(1);
+    expect(JSON.stringify(finalState)).not.toContain(fakeResolveSecret);
   });
 });

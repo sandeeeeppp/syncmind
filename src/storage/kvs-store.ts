@@ -131,6 +131,23 @@ export class ForgeKvsStore implements KeyValueStore {
     const lockKey = `sm:lock:${primaryKey}`;
     const lockOwner = crypto.randomBytes(8).toString('hex');
 
+    const tryDeleteOwnedLock = async (ownerId?: string): Promise<boolean> => {
+      if (!ownerId) return false;
+      const reapKey = `sm:lock-reap:${primaryKey}:${ownerId}`;
+      try {
+        await kvs.set(
+          reapKey,
+          { by: lockOwner },
+          { keyPolicy: 'FAIL_IF_EXISTS', ttl: { value: 1, unit: 'MINUTES' } }
+        );
+      } catch {
+        // Another contender or the lock owner already claimed deletion rights for `ownerId`
+        return false;
+      }
+      await kvs.delete(lockKey);
+      return true;
+    };
+
     try {
       await kvs.set(
         lockKey,
@@ -142,25 +159,30 @@ export class ForgeKvsStore implements KeyValueStore {
       const status = e?.responseDetails?.status;
       const codeStr = String(e?.code ?? '');
       const msgStr = String(e?.message ?? '');
+      let existingLock: { owner?: string; expiresAt?: number } | undefined;
+      try {
+        existingLock = await kvs.get<{ owner?: string; expiresAt?: number }>(lockKey);
+      } catch {
+        // Ignore probe errors
+      }
       const isLockContention =
         status === 409 ||
         status === 412 ||
-        status === 400 ||
-        /exist|already|conflict|condition/i.test(`${codeStr} ${msgStr}`);
+        /exist|already|conflict|condition/i.test(`${codeStr} ${msgStr}`) ||
+        (status === 400 && Boolean(existingLock));
       if (!isLockContention) {
         throw err;
       }
       try {
-        const existingLock = await kvs.get<{ expiresAt?: number }>(lockKey);
         if (
-          existingLock &&
+          existingLock?.owner &&
           typeof existingLock.expiresAt === 'number' &&
           Date.now() > existingLock.expiresAt
         ) {
-          await kvs.delete(lockKey);
+          await tryDeleteOwnedLock(existingLock.owner);
         }
       } catch {
-        // Ignore stale-lock probe errors
+        // Ignore stale-lock cleanup errors
       }
       throw new OptimisticLockError(
         `Concurrent write lock active on "${primaryKey}" (${codeStr || status || 'conflict'}).`
@@ -189,7 +211,7 @@ export class ForgeKvsStore implements KeyValueStore {
       try {
         const currentLock = await kvs.get<{ owner?: string }>(lockKey);
         if (currentLock?.owner === lockOwner) {
-          await kvs.delete(lockKey);
+          await tryDeleteOwnedLock(lockOwner);
         }
       } catch {
         // TTL guarantees cleanup even if delete fails
@@ -309,8 +331,11 @@ function packArchivalChunks(
     if (atomBytes > SOFT_KVS_VALUE_BYTES - 256) {
       atom = {
         ...atom,
+        symbol: String(atom.symbol ?? '').slice(0, 512),
+        scope: String(atom.scope ?? '').slice(0, 512),
         tokens: [],
         statement: atom.statement.slice(0, 4096),
+        attempt_signature: atom.attempt_signature?.slice(0, 512),
         failure_reason: atom.failure_reason?.slice(0, 2048)
       };
       atomBytes = jsonByteSize(atom);
@@ -486,7 +511,13 @@ function enforceIssueStateBudget(
     }
     state.acceptance_criteria = state.acceptance_criteria.slice(0, 30).map((ac) => ({
       ...ac,
+      id: String(ac.id ?? '').slice(0, 64),
       text: String(ac.text ?? '').slice(0, 256)
+    }));
+    state.confluence_adr_refs = state.confluence_adr_refs.slice(-8).map((c) => ({
+      ...c,
+      title: c.title ? String(c.title).slice(0, 160) : c.title,
+      linked_issues: (c.linked_issues ?? []).slice(-20).map((k) => String(k).slice(0, 40))
     }));
     state.issue_summary = String(state.issue_summary ?? '').slice(0, 512);
   }
@@ -497,11 +528,17 @@ function enforceIssueStateBudget(
     state.reopen_autopsies = [];
     state.checkpoints = [];
     state.neighbors = [];
-    state.confluence_adr_refs = state.confluence_adr_refs.slice(-4);
+    state.confluence_adr_refs = state.confluence_adr_refs.slice(-4).map((c) => ({
+      ...c,
+      title: c.title ? String(c.title).slice(0, 128) : c.title,
+      linked_issues: (c.linked_issues ?? []).slice(-8)
+    }));
     state.evidence = state.evidence.slice(-10).map((ev) => ({
       ...ev,
+      ac_id: String(ev.ac_id ?? '').slice(0, 32),
       claim: String(ev.claim ?? '').slice(0, 64),
-      artifact_ref: String(ev.artifact_ref ?? '').slice(0, 64)
+      artifact_ref: String(ev.artifact_ref ?? '').slice(0, 64),
+      passport: undefined
     }));
     if (state.last_receipt) {
       state.last_receipt = {
@@ -512,12 +549,25 @@ function enforceIssueStateBudget(
     state.drift_flags = state.drift_flags.slice(-4);
   }
 
+  // Stage 6c: Clear remaining non-atom metadata before ever offloading DO_NOT_RETRY entries
+  if (jsonByteSize(state) > SOFT_KVS_VALUE_BYTES) {
+    state.confluence_adr_refs = [];
+    state.evidence = [];
+    state.drift_flags = [];
+    state.acceptance_criteria = [];
+    state.last_receipt = null;
+    state.processed_event_hashes = [];
+  }
+
   // Stage 7: Only if DO_NOT_RETRY entries themselves still exceed budget, compact oversized fields first, then offload oldest
   if (jsonByteSize(state) > SOFT_KVS_VALUE_BYTES) {
     state.atoms = state.atoms.map((a) => ({
       ...a,
+      symbol: String(a.symbol ?? '').slice(0, 512),
+      scope: String(a.scope ?? '').slice(0, 512),
       tokens: [],
       statement: a.statement.slice(0, 1024),
+      attempt_signature: a.attempt_signature?.slice(0, 512),
       failure_reason: a.failure_reason?.slice(0, 1024)
     }));
   }

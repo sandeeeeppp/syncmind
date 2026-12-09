@@ -92,10 +92,24 @@ function renderLensBody(
 
 function fitSummaryToBudget(summary: string, budget: number): string {
   const minWrapperTokens = estimateTokens(JSON.stringify({ core_summary: '', sections: {} }));
-  const maxSummaryChars = Math.max(0, (budget - minWrapperTokens) * 4);
-  if (summary.length <= maxSummaryChars) return summary;
-  if (maxSummaryChars <= 4) return summary.slice(0, maxSummaryChars);
-  return summary.slice(0, maxSummaryChars - 3) + '...';
+  if (budget <= minWrapperTokens) return '';
+  if (estimateTokens(JSON.stringify({ core_summary: summary, sections: {} })) <= budget) {
+    return summary;
+  }
+  let lo = 0;
+  let hi = summary.length;
+  let best = '';
+  while (lo <= hi) {
+    const mid = Math.floor((lo + hi) / 2);
+    const candidate = mid === summary.length ? summary : mid <= 3 ? summary.slice(0, mid) : `${summary.slice(0, mid - 3)}...`;
+    if (estimateTokens(JSON.stringify({ core_summary: candidate, sections: {} })) <= budget) {
+      best = candidate;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  return best;
 }
 
 export function compileRoleLens(

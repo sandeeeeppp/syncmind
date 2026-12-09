@@ -132,6 +132,7 @@ for (const pair of ANTONYM_PAIRS) {
 
 function normalizeContractions(text: string): string {
   return text
+    .replace(/\u2019/g, "'")
     .toLowerCase()
     .replace(/\bcan't\b|\bcannot\b/g, 'can not')
     .replace(/\bwon't\b/g, 'will not')
@@ -150,7 +151,7 @@ export function tokenizeText(text: string): string[] {
   const cleaned = normalizeContractions(String(text ?? ''))
     .replace(/[^a-z0-9_./:-]+/g, ' ')
     .split(/\s+/)
-    .map((t) => t.trim().replace(/\.+$/, ''))
+    .map((t) => t.trim().replace(/[.:]+$/, ''))
     .filter((t) => t.length >= 2 && !STOP_WORDS.has(t));
   return Array.from(new Set(cleaned));
 }
@@ -171,9 +172,16 @@ export interface PolarityAnalysis {
   clauses: ClausePolarity[];
 }
 
+const CLAUSE_STARTER_LOOKAHEAD =
+  '(?=(?:do|does|did|never|not|no|neither|nor|none|without|avoid|avoiding|avoided|disable|disabled|disabling|deactivate|deactivated|deactivating|enable|enabled|enabling|activate|activated|activating|use|using|used|keep|keeping|kept|retain|retaining|retained|preserve|preserving|preserved|remove|removing|removed|drop|dropped|dropping|delete|deleted|deleting|deprecate|deprecated|deprecating|allow|allowed|allowing|permit|permitted|permitting|deny|denied|denying|disallow|disallowed|disallowing|forbid|forbidden|forbidding|prohibit|prohibited|prohibiting|block|blocked|blocking|reject|rejected|rejecting|ban|banned|banning|stop|stopped|stopping|prevent|prevented|preventing|exclude|excluded|excluding|include|included|including|require|required|requiring|skip|skipped|skipping|omit|omitted|omitting|bypass|bypassed|bypassing|must|should|can|could|will|would|may|might|shall|always|only|please|make|ensure|set|encrypt|encrypted|encrypting|store|run|import|refuse|refused|refusing)\\b)';
+
+const CLAUSE_SPLIT_RE = new RegExp(
+  `;|(?<!\\b(?:e\\.g|i\\.e|etc|vs))[.!?](?=\\s|$)|\\s+(?:and|but)\\s+${CLAUSE_STARTER_LOOKAHEAD}|,\\s+${CLAUSE_STARTER_LOOKAHEAD}`
+);
+
 function splitClauses(normalizedText: string): string[] {
   return normalizedText
-    .split(/;|\.(?=\s|$)|\s+(?:and|but)\s+|,\s+(?=(?:do|does|did|never|not|no|avoid|disable|enable|use|keep|remove|drop|allow|forbid|prohibit|require|skip)\b)/)
+    .split(CLAUSE_SPLIT_RE)
     .map((c) => c.trim())
     .filter(Boolean);
 }
@@ -182,7 +190,7 @@ function analyzeSingleClause(clauseText: string): ClausePolarity {
   const rawTokens = clauseText
     .replace(/[^a-z0-9_./:-]+/g, ' ')
     .split(/\s+/)
-    .map((t) => t.trim().replace(/\.+$/, ''))
+    .map((t) => t.trim().replace(/[.:]+$/, ''))
     .filter((t) => t.length >= 2);
 
   let negationCount = 0;
@@ -526,9 +534,11 @@ export function reconcileMemoryBatch(
               (sibling.status === 'DO_NOT_RETRY' && kind === 'NEGATIVE_KNOWLEDGE');
             const isLinkedConflictSibling =
               sibling.conflicts_with_id === target.id || target.conflicts_with_id === sibling.id;
+            const matchesScopeKey =
+              sibling.normalized_key === normalizedKey || sibling.normalized_key === target.normalized_key;
             if (
               sibling.id !== target.id &&
-              sibling.normalized_key === normalizedKey &&
+              matchesScopeKey &&
               siblingEligible &&
               isLinkedConflictSibling &&
               !detectPolarityConflict(sibling.statement, statement, { sameSymbolScope: true }).conflict
@@ -541,7 +551,7 @@ export function reconcileMemoryBatch(
           const remainingConflict = atoms.find(
             (other) =>
               other.id !== target.id &&
-              other.normalized_key === normalizedKey &&
+              (other.normalized_key === normalizedKey || other.normalized_key === target.normalized_key) &&
               (other.status === 'ACTIVE' || other.status === 'DO_NOT_RETRY') &&
               (kind === other.kind || (isDirectiveKind(kind) && isDirectiveKind(other.kind))) &&
               detectPolarityConflict(other.statement, statement, { sameSymbolScope: true }).conflict

@@ -503,7 +503,7 @@ export class SyncMindService {
         const updatedDriftFlags = state.drift_flags.map((f) => {
           if (f.resolved || !f.id.includes('_conflict_')) return f;
           const matchingKey = Array.from(resolvedKeys).find(
-            (nk) => !stillConflictedKeys.has(nk) && f.reason.includes(nk)
+            (nk) => !stillConflictedKeys.has(nk) && f.reason.startsWith(`Polarity conflict on ${nk}:`)
           );
           return matchingKey ? { ...f, resolved: true, resolved_at: nowIso } : f;
         });
@@ -797,6 +797,19 @@ export class SyncMindService {
           clock: nextClock,
           lease: release ? null : state.lease,
           atoms: reconciled.atoms,
+          redaction_stats: {
+            total_redactions:
+              state.redaction_stats.total_redactions +
+              sanitizedSummary.redactionCount +
+              reconciled.redactionCount,
+            last_redacted_types: Array.from(
+              new Set([
+                ...state.redaction_stats.last_redacted_types,
+                ...sanitizedSummary.redactedTypes,
+                ...reconciled.redactedTypes
+              ])
+            )
+          },
           updated_at: nowIso
         };
 
