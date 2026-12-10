@@ -1,6 +1,6 @@
 # SyncMind — Judge Quickstart & Verification Guide
 
-SyncMind (`v3.5.0+` / `production [2.0.0]`) runs **100% natively on Atlassian Forge (`nodejs22.x`)** with **$0 LLM cost** and **zero external network egress** (*Runs on Atlassian* eligible), and supports both **Jira Light Mode and Jira Dark Mode** (`view.theme.enable()` + `--ds-*` tokens).
+SyncMind (`production [2.9.0]`) runs **100% natively on Atlassian Forge (`nodejs22.x`)** with **$0 LLM cost** and **zero external network egress** (*Runs on Atlassian* eligible), and supports both **Jira Light Mode and Jira Dark Mode** (`view.theme.enable()` + `@atlaskit/tokens` `--ds-*` tokens).
 
 ---
 
@@ -25,7 +25,7 @@ SyncMind (`v3.5.0+` / `production [2.0.0]`) runs **100% natively on Atlassian Fo
    - **Step 3 — Mid-Flight Drift Guard & Shadow Audit -> PASS:** Jira AC-3 + Confluence ADR v2 mutate `(J, C)`, stale-clock checkpoint flags `DRIFT`, and updated evidence produces a `100% PASS` Shadow Audit Receipt.
    - **Step 4 — Issue Reopen & 3-Lane Autopsy:** `Done -> Reopened` generates the 3-Lane Reopen Autopsy (`INTENT_SPEC_DRIFT`, `AGENT_COLLISION_HANDOFF`, `EVIDENCE_CONTRACT_GAP`).
 3. Switch to the **Project Risk Heatmap** and **Linked Tickets Map** tabs (or click **Seed Sample Tickets** / **Reset Demo** inside any Jira space) to inspect sharded storage cards and click-to-inspect dependency nodes.
-4. Open any Jira issue and click **SyncMind Working Memory & Audit** (`jira:issuePanel`) or **SyncMind Memory** (`jira:issueContext`) to test **Run Shadow Audit**, **Preview Autopsy**, **Engine Details**, and **Copy PR Receipt Markdown**.
+4. Open any Jira issue and click **SyncMind Working Memory & Audit** (`jira:issuePanel`) or **SyncMind Memory** (`jira:issueContext`) to test the inline composer (**`+ Dead-End`**, **`+ Decision`**, **`+ Evidence`** with live 11-rule Secret Guard and Polarity Conflict Guard), **Post Receipt to Jira Comment** (redacted ADF comment), **Run Shadow Audit**, **Preview Autopsy**, **Engine Details**, and **Copy PR Receipt Markdown**.
 
 ---
 
@@ -37,9 +37,9 @@ SyncMind (`v3.5.0+` / `production [2.0.0]`) runs **100% natively on Atlassian Fo
 
 1. Visit **https://admin.atlassian.com** -> **Apps** -> **Sites** -> **[Your Site]** -> **Connected apps** (or **AI & Agents** in the alternate org view).
 2. Find **SyncMind** (`syncmind-mcp-server`) and toggle **Expose tools to MCP-compatible apps** ON.
-3. Connect Cursor, Claude Code, or Antigravity via Atlassian OAuth to SyncMind's exact custom Forge `rovo:mcp` endpoint:
+3. Connect **Cursor**, **Claude Code**, **Antigravity (`agy`)**, or **VS Code** via Atlassian OAuth to SyncMind's exact custom Forge `rovo:mcp` endpoint:
    `https://mcp.atlassian.com/forge/e92f7179-53ac-43b6-b9e4-09f1a379474c`
-   *(or click **Connect IDE / Agent** inside **SyncMind Control Plane** to copy the ready-to-paste starter prompt).*
+   *(or click **Connect IDE / Agent** inside **SyncMind Control Plane** for 1-click URI launchers, CLI commands, and `.cursorrules` / `CLAUDE.md` rule copy).*
 
 ---
 

@@ -10,6 +10,4 @@ static/syncmind-ui/dist/
 *.out
 .DS_Store
 .gemini/
-scripts/e2e-mcp-live.mjs
-
 /.forge/
