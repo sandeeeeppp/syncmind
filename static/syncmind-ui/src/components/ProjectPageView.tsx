@@ -1,5 +1,32 @@
 import React, { useEffect, useState } from 'react';
 import { invoke, router } from '@forge/bridge';
+import { AnimatePresence, motion } from 'motion/react';
+import {
+  AlertTriangle,
+  ArrowLeft,
+  ArrowRight,
+  ArrowUpRight,
+  Ban,
+  Check,
+  CheckCircle2,
+  ChevronDown,
+  Copy,
+  Database,
+  ExternalLink,
+  FileCode2,
+  GitBranch,
+  Info,
+  LayoutGrid,
+  Lock,
+  Play,
+  Plug,
+  RefreshCw,
+  RotateCcw,
+  ShieldAlert,
+  ShieldCheck,
+  SlidersHorizontal,
+  XCircle
+} from 'lucide-react';
 import type { ProjectDashboardData, SandboxEpochSnapshot, SandboxSimulationResult } from '../types';
 import {
   getControlPlaneClarityBanner,
@@ -15,9 +42,10 @@ import {
   openAdminMcpSettings,
   type IdeTargetId
 } from '../utils/onboarding';
+import { BlastRadiusSvg } from './BlastRadiusSvg';
+import { CopiedPill, IdeGlyph, SyncMindMark, Tooltip, useCopiedKey } from './UiPrimitives';
 
 const MCP_ENDPOINT = 'https://mcp.atlassian.com/forge/e92f7179-53ac-43b6-b9e4-09f1a379474c';
-import { BlastRadiusSvg } from './BlastRadiusSvg';
 
 interface AccessibleProject {
   id?: string;
@@ -34,6 +62,13 @@ function heatClass(verdict: string | null, reopenCount: number, deadEnds: number
   if (verdict === 'BLOCKED' || reopenCount > 0) return 'sm-heat-cell sm-heat-btn sm-heat-high';
   if (verdict === 'DRIFT' || deadEnds > 0) return 'sm-heat-cell sm-heat-btn sm-heat-med';
   return 'sm-heat-cell sm-heat-btn sm-heat-low';
+}
+
+function verdictPillClass(verdict?: string | null): string {
+  if (verdict === 'PASS') return 'sm-pill sm-pill-pass';
+  if (verdict === 'DRIFT') return 'sm-pill sm-pill-drift';
+  if (verdict === 'BLOCKED') return 'sm-pill sm-pill-blocked';
+  return 'sm-pill sm-pill-neutral';
 }
 
 export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
@@ -53,9 +88,13 @@ export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
   const [seedingDemo, setSeedingDemo] = useState(false);
   const [showOnboarding, setShowOnboarding] = useState(false);
   const [selectedIde, setSelectedIde] = useState<IdeTargetId>('cursor');
-  const [clipboardFallback, setClipboardFallback] = useState<{ label: string; text: string } | null>(null);
+  const [clipboardFallback, setClipboardFallback] = useState<{
+    label: string;
+    text: string;
+  } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const { copiedKey, markCopied } = useCopiedKey();
 
   const demoProjectKey = activeProjectKey || 'SANDBOX';
   const ideSpecs = buildIdeConnectSpecs(MCP_ENDPOINT);
@@ -167,10 +206,11 @@ export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
     }
   };
 
-  const copyText = async (label: string, text: string) => {
+  const copyText = async (key: string, label: string, text: string) => {
     try {
       await navigator.clipboard.writeText(text);
       setClipboardFallback(null);
+      markCopied(key);
       setNotice(`${label} copied to clipboard.`);
     } catch {
       setClipboardFallback({ label, text });
@@ -182,9 +222,9 @@ export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
     setSelectedIde(ide);
     const spec = ideSpecs[ide];
     if (spec.cliCommand) {
-      void copyText(`${spec.label} CLI command`, spec.cliCommand);
+      void copyText(`ide-${ide}`, `${spec.label} CLI command`, spec.cliCommand);
     } else {
-      void copyText(`${spec.configFileName} fallback config`, spec.configJson);
+      void copyText(`ide-${ide}`, `${spec.configFileName} fallback config`, spec.configJson);
     }
   };
 
@@ -254,14 +294,17 @@ export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
 
   return (
     <div className="sm-shell">
+      {/* Command Header */}
       <div className="sm-header">
         <div>
           <div className="sm-title-group">
+            <SyncMindMark size={22} />
             <h2 className="sm-title">
               SyncMind Control Plane{activeProjectKey ? ` · Space ${activeProjectKey}` : ''}
             </h2>
-            <span className="sm-pill sm-pill-brand">Zero External AI Calls</span>
-            <span className="sm-pill sm-pill-pass">Runs on Atlassian Ready</span>
+            <Tooltip content="Runs deterministically on Atlassian Forge with zero third-party LLM egress.">
+              <span className="sm-pill sm-pill-pass">Runs on Atlassian</span>
+            </Tooltip>
           </div>
           <p className="sm-subtitle">
             Shared Dead-End Memory · Live Spec-Change Guard · Verified Requirement Proofs
@@ -270,21 +313,23 @@ export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
 
         <div className="sm-actions">
           {isGlobalPage && accessibleProjects.length > 0 && (
-            <select
-              className="sm-select"
-              aria-label="Select Jira Space"
-              value={activeProjectKey}
-              onChange={(e) => {
-                setActiveProjectKey(e.target.value);
-                setSpaceInput(e.target.value);
-              }}
-            >
-              {accessibleProjects.map((proj) => (
-                <option key={proj.key} value={proj.key}>
-                  {proj.key} — {proj.name}
-                </option>
-              ))}
-            </select>
+            <Tooltip content="Switch active Jira space to inspect live working memory and risk heatmap.">
+              <select
+                className="sm-select"
+                aria-label="Select Jira Space"
+                value={activeProjectKey}
+                onChange={(e) => {
+                  setActiveProjectKey(e.target.value);
+                  setSpaceInput(e.target.value);
+                }}
+              >
+                {accessibleProjects.map((proj) => (
+                  <option key={proj.key} value={proj.key}>
+                    {proj.key} — {proj.name}
+                  </option>
+                ))}
+              </select>
+            </Tooltip>
           )}
           {isGlobalPage && (
             <form onSubmit={handleSwitchSpace} className="sm-actions">
@@ -300,30 +345,42 @@ export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
               </button>
             </form>
           )}
-          <button
-            className="sm-btn sm-btn-primary"
-            disabled={runningSandbox}
-            onClick={handleRunSandbox}
-          >
-            {runningSandbox ? 'Running Walkthrough...' : 'Run 4-Step Demo'}
-          </button>
-          <button
-            type="button"
-            data-testid="connect-ide-btn"
-            className="sm-btn"
-            onClick={() => setShowOnboarding((prev) => !prev)}
-          >
-            {showOnboarding ? 'Hide Setup Guide' : 'Connect IDE / Agent'}
-          </button>
-          <button
-            className="sm-btn"
-            disabled={loadingDash}
-            onClick={() =>
-              activeProjectKey ? void loadDashboard(activeProjectKey) : void discoverProjects()
-            }
-          >
-            Refresh
-          </button>
+
+          <Tooltip content="Run an interactive 4-step cross-agent handoff simulation with zero setup." align="end">
+            <button
+              className="sm-btn sm-btn-primary"
+              disabled={runningSandbox}
+              onClick={handleRunSandbox}
+            >
+              <Play size={13} strokeWidth={2.2} />
+              {runningSandbox ? 'Running Walkthrough...' : 'Run 4-Step Demo'}
+            </button>
+          </Tooltip>
+
+          <Tooltip content="1-click MCP setup for Cursor, Claude Code, Antigravity (agy), and VS Code." align="end">
+            <button
+              type="button"
+              data-testid="connect-ide-btn"
+              className={`sm-btn ${showOnboarding ? 'sm-ide-btn-active' : ''}`}
+              onClick={() => setShowOnboarding((prev) => !prev)}
+            >
+              <Plug size={13} strokeWidth={2} />
+              {showOnboarding ? 'Hide Setup Guide' : 'Connect IDE / Agent'}
+            </button>
+          </Tooltip>
+
+          <Tooltip content="Reload live Jira space metrics from Forge KVS." align="end">
+            <button
+              className="sm-btn"
+              disabled={loadingDash}
+              onClick={() =>
+                activeProjectKey ? void loadDashboard(activeProjectKey) : void discoverProjects()
+              }
+            >
+              <RefreshCw size={13} strokeWidth={2} />
+              Refresh
+            </button>
+          </Tooltip>
         </div>
       </div>
 
@@ -338,12 +395,48 @@ export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
               : 'sm-banner-info'
         }`}
       >
-        <strong>{clarityBanner.headline}</strong>
-        {clarityBanner.detail && <div className="sm-subtitle">{clarityBanner.detail}</div>}
+        {clarityBanner.tone === 'pass' ? (
+          <CheckCircle2 size={15} className="sm-banner-icon" />
+        ) : clarityBanner.tone === 'drift' ? (
+          <AlertTriangle size={15} className="sm-banner-icon" />
+        ) : (
+          <Info size={15} className="sm-banner-icon" />
+        )}
+        <div>
+          <strong>{clarityBanner.headline}</strong>
+          {clarityBanner.detail && <div className="sm-subtitle">{clarityBanner.detail}</div>}
+        </div>
       </div>
 
-      {error && <div className="sm-banner sm-banner-error">{error}</div>}
-      {notice && <div className="sm-banner sm-banner-info">{notice}</div>}
+      <AnimatePresence initial={false}>
+        {error && (
+          <motion.div
+            key="cp-err"
+            initial={{ opacity: 0, y: -4 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -4 }}
+            transition={{ duration: 0.16 }}
+            className="sm-banner sm-banner-error"
+          >
+            <XCircle size={15} className="sm-banner-icon" />
+            <span>{error}</span>
+          </motion.div>
+        )}
+        {notice && (
+          <motion.div
+            key="cp-notice"
+            initial={{ opacity: 0, y: -4 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -4 }}
+            transition={{ duration: 0.16 }}
+            className="sm-banner sm-banner-info"
+          >
+            <CheckCircle2 size={15} className="sm-banner-icon" />
+            <span>{notice}</span>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
       {discoveryDone && !activeProjectKey && accessibleProjects.length === 0 && !error && (
         <div className="sm-card sm-card-white sm-mb-12">
           <div className="sm-card-title">
@@ -356,110 +449,189 @@ export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
         </div>
       )}
 
+      {/* Phase B — 1-Click IDE Onboarding Hub */}
       {showOnboarding && (
-        <div data-testid="onboarding-panel" className="sm-card sm-card-white sm-mb-12">
+        <motion.div
+          initial={{ opacity: 0, y: -6 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
+          data-testid="onboarding-panel"
+          className="sm-card sm-card-white sm-mb-12"
+        >
           <div className="sm-card-title">
-            <span>1-Click IDE &amp; AI Agent Onboarding (Forge MCP)</span>
+            <span className="sm-section-title">
+              <Plug size={15} /> 1-Click IDE &amp; AI Agent Onboarding (Forge MCP)
+            </span>
             <div className="sm-actions">
-              <button
-                type="button"
-                data-testid="admin-mcp-shortcut"
-                className="sm-btn"
-                onClick={() => void handleOpenAdminMcp()}
-              >
-                Open Atlassian Admin MCP Settings
-              </button>
-              <button
-                type="button"
-                className="sm-btn sm-btn-primary"
-                onClick={() => void copyText('IDE MCP Starter Prompt', starterPrompt)}
-              >
-                Copy Starter Prompt
-              </button>
+              <Tooltip content="Opens admin.atlassian.com in a new tab so you can enable SyncMind MCP tools once." align="end">
+                <button
+                  type="button"
+                  data-testid="admin-mcp-shortcut"
+                  className="sm-btn sm-btn-compact"
+                  onClick={() => void handleOpenAdminMcp()}
+                >
+                  <ExternalLink size={12} /> Open Atlassian Admin MCP Settings
+                </button>
+              </Tooltip>
+              <Tooltip content="Copy a ready-to-paste prompt that teaches any agent the 5-step SyncMind loop." align="end">
+                <button
+                  type="button"
+                  className="sm-btn sm-btn-primary sm-btn-compact"
+                  onClick={() =>
+                    void copyText('starter-prompt', 'IDE MCP Starter Prompt', starterPrompt)
+                  }
+                >
+                  {copiedKey === 'starter-prompt' ? <Check size={12} /> : <Copy size={12} />}
+                  {copiedKey === 'starter-prompt' ? 'Copied Prompt' : 'Copy Starter Prompt'}
+                </button>
+              </Tooltip>
             </div>
           </div>
 
-          <p className="sm-subtitle sm-m0-mb8">
-            <strong>Step 1 (Site Admin — once):</strong> Open <code>admin.atlassian.com</code> →{' '}
-            <strong>Apps → Sites → [Your Site] → Connected apps</strong> → enable{' '}
-            <code>syncmind-mcp-server</code> tools.
-          </p>
-          <p className="sm-subtitle sm-m0-mb8">
-            <strong>Step 2 (Connect your IDE — 1 click):</strong> Endpoint{' '}
-            <code>{MCP_ENDPOINT}</code>
+          <div className="sm-stepper">
+            <div className="sm-step-item">
+              <span className="sm-step-num">1</span>
+              <span>
+                Enable <code>syncmind-mcp-server</code> in <code>admin.atlassian.com</code>
+              </span>
+            </div>
+            <div className="sm-step-item">
+              <span className="sm-step-num">2</span>
+              <span>Click your IDE below to install or copy config</span>
+            </div>
+            <div className="sm-step-item">
+              <span className="sm-step-num">3</span>
+              <span>Drop agent rules into your repo</span>
+            </div>
+          </div>
+
+          <p className="sm-meta-text sm-m0-mb8">
+            Forge MCP Server Endpoint: <code>{MCP_ENDPOINT}</code> · Atlassian Admin path:{' '}
+            <strong>Apps → Sites → [Your Site] → Connected apps</strong>
           </p>
 
           <div className="sm-ide-grid sm-mb-12">
-            <a
-              data-testid="ide-connect-cursor"
-              className={`sm-btn sm-ide-btn ${selectedIde === 'cursor' ? 'sm-ide-btn-active' : ''}`}
-              href={ideSpecs.cursor.deepLinkUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              onClick={() => handleIdeConnect('cursor')}
-            >
-              <strong>{ideSpecs.cursor.label}</strong>
-              <span className="sm-subtitle">{ideSpecs.cursor.shortDesc}</span>
-            </a>
+            <Tooltip content="Launches Cursor's native MCP install deep-link and copies .cursor/mcp.json as backup." align="start">
+              <a
+                data-testid="ide-connect-cursor"
+                className={`sm-ide-btn ${selectedIde === 'cursor' ? 'sm-ide-btn-active' : ''}`}
+                href={ideSpecs.cursor.deepLinkUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={() => handleIdeConnect('cursor')}
+              >
+                <div className="sm-ide-btn-top">
+                  <span className="sm-ide-btn-title">
+                    <IdeGlyph ide="cursor" size={16} />
+                    {ideSpecs.cursor.label}
+                  </span>
+                  {copiedKey === 'ide-cursor' ? (
+                    <CopiedPill visible />
+                  ) : (
+                    <span className="sm-pill sm-pill-brand">1-Click URI</span>
+                  )}
+                </div>
+                <span className="sm-meta-text">{ideSpecs.cursor.shortDesc}</span>
+              </a>
+            </Tooltip>
 
-            <button
-              type="button"
-              data-testid="ide-connect-claude"
-              className={`sm-btn sm-ide-btn ${selectedIde === 'claude' ? 'sm-ide-btn-active' : ''}`}
-              onClick={() => handleIdeConnect('claude')}
-            >
-              <strong>{ideSpecs.claude.label}</strong>
-              <span className="sm-subtitle">{ideSpecs.claude.shortDesc}</span>
-            </button>
+            <Tooltip content="Copies the Claude Code HTTP MCP CLI command and shows the .mcp.json fallback.">
+              <button
+                type="button"
+                data-testid="ide-connect-claude"
+                className={`sm-ide-btn ${selectedIde === 'claude' ? 'sm-ide-btn-active' : ''}`}
+                onClick={() => handleIdeConnect('claude')}
+              >
+                <div className="sm-ide-btn-top">
+                  <span className="sm-ide-btn-title">
+                    <IdeGlyph ide="claude" size={16} />
+                    {ideSpecs.claude.label}
+                  </span>
+                  {copiedKey === 'ide-claude' ? (
+                    <CopiedPill visible />
+                  ) : (
+                    <span className="sm-pill sm-pill-neutral">Copy CLI</span>
+                  )}
+                </div>
+                <span className="sm-meta-text">{ideSpecs.claude.shortDesc}</span>
+              </button>
+            </Tooltip>
 
-            <button
-              type="button"
-              data-testid="ide-connect-agy"
-              className={`sm-btn sm-ide-btn ${selectedIde === 'agy' ? 'sm-ide-btn-active' : ''}`}
-              onClick={() => handleIdeConnect('agy')}
-            >
-              <strong>{ideSpecs.agy.label}</strong>
-              <span className="sm-subtitle">{ideSpecs.agy.shortDesc}</span>
-            </button>
+            <Tooltip content="Copies the Antigravity (agy) CLI helper and reveals mcp_config.json with serverUrl.">
+              <button
+                type="button"
+                data-testid="ide-connect-agy"
+                className={`sm-ide-btn ${selectedIde === 'agy' ? 'sm-ide-btn-active' : ''}`}
+                onClick={() => handleIdeConnect('agy')}
+              >
+                <div className="sm-ide-btn-top">
+                  <span className="sm-ide-btn-title">
+                    <IdeGlyph ide="agy" size={16} />
+                    {ideSpecs.agy.label}
+                  </span>
+                  {copiedKey === 'ide-agy' ? (
+                    <CopiedPill visible />
+                  ) : (
+                    <span className="sm-pill sm-pill-neutral">Copy CLI</span>
+                  )}
+                </div>
+                <span className="sm-meta-text">{ideSpecs.agy.shortDesc}</span>
+              </button>
+            </Tooltip>
 
-            <a
-              data-testid="ide-connect-vscode"
-              className={`sm-btn sm-ide-btn ${selectedIde === 'vscode' ? 'sm-ide-btn-active' : ''}`}
-              href={ideSpecs.vscode.deepLinkUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              onClick={() => handleIdeConnect('vscode')}
-            >
-              <strong>{ideSpecs.vscode.label}</strong>
-              <span className="sm-subtitle">{ideSpecs.vscode.shortDesc}</span>
-            </a>
+            <Tooltip content="Launches VS Code's native vscode:mcp/install handler and displays .vscode/mcp.json." align="end">
+              <a
+                data-testid="ide-connect-vscode"
+                className={`sm-ide-btn ${selectedIde === 'vscode' ? 'sm-ide-btn-active' : ''}`}
+                href={ideSpecs.vscode.deepLinkUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={() => handleIdeConnect('vscode')}
+              >
+                <div className="sm-ide-btn-top">
+                  <span className="sm-ide-btn-title">
+                    <IdeGlyph ide="vscode" size={16} />
+                    {ideSpecs.vscode.label}
+                  </span>
+                  {copiedKey === 'ide-vscode' ? (
+                    <CopiedPill visible />
+                  ) : (
+                    <span className="sm-pill sm-pill-brand">1-Click URI</span>
+                  )}
+                </div>
+                <span className="sm-meta-text">{ideSpecs.vscode.shortDesc}</span>
+              </a>
+            </Tooltip>
           </div>
 
-          <div className="sm-card sm-mb-12">
+          <div className="sm-card-sunken sm-mb-12">
             <div className="sm-card-title">
-              <span>
-                {activeIdeSpec.label} — Manual Fallback ({activeIdeSpec.configFileName})
+              <span className="sm-section-title">
+                <FileCode2 size={14} /> {activeIdeSpec.label} — Manual Fallback (
+                {activeIdeSpec.configFileName})
               </span>
               <div className="sm-actions">
                 {activeIdeSpec.cliCommand && (
                   <button
                     type="button"
-                    className="sm-btn"
+                    className="sm-btn sm-btn-compact"
                     onClick={() =>
-                      void copyText(`${activeIdeSpec.label} CLI`, activeIdeSpec.cliCommand!)
+                      void copyText('fallback-cli', `${activeIdeSpec.label} CLI`, activeIdeSpec.cliCommand!)
                     }
                   >
-                    Copy CLI Command
+                    {copiedKey === 'fallback-cli' ? <Check size={12} /> : <Copy size={12} />}
+                    {copiedKey === 'fallback-cli' ? 'Copied CLI' : 'Copy CLI Command'}
                   </button>
                 )}
                 <button
                   type="button"
-                  className="sm-btn"
+                  className="sm-btn sm-btn-compact"
                   onClick={() =>
-                    void copyText(activeIdeSpec.configFileName, activeIdeSpec.configJson)
+                    void copyText('fallback-json', activeIdeSpec.configFileName, activeIdeSpec.configJson)
                   }
                 >
-                  Copy {activeIdeSpec.configFileName}
+                  {copiedKey === 'fallback-json' ? <Check size={12} /> : <Copy size={12} />}
+                  {copiedKey === 'fallback-json' ? 'Copied JSON' : `Copy ${activeIdeSpec.configFileName}`}
                 </button>
               </div>
             </div>
@@ -469,38 +641,50 @@ export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
             <pre className="sm-code">{activeIdeSpec.configJson}</pre>
           </div>
 
-          <div className="sm-card">
-            <div className="sm-card-title">
-              <span>Step 3 — Add Agent Working-Memory Rules to Your Repo</span>
+          <div className="sm-card-sunken">
+            <div className="sm-composer-bar">
+              <div>
+                <span className="sm-section-title">
+                  Step 3 — Add Agent Working-Memory Rules to Your Repo
+                </span>
+                <div className="sm-subtitle">
+                  Teaches your IDE agent to run preflight, claim locks, save dead-ends, and submit AC proofs automatically.
+                </div>
+              </div>
               <div className="sm-actions">
-                <button
-                  type="button"
-                  data-testid="copy-rules-cursorrules"
-                  className="sm-btn"
-                  onClick={() => void copyText('.cursorrules template', cursorRulesText)}
-                >
-                  Copy .cursorrules
-                </button>
-                <button
-                  type="button"
-                  data-testid="copy-rules-claudemd"
-                  className="sm-btn"
-                  onClick={() => void copyText('CLAUDE.md template', claudeMdText)}
-                >
-                  Copy CLAUDE.md
-                </button>
+                <Tooltip content="Copy the mandatory 5-step SyncMind protocol formatted for Cursor (.cursorrules).">
+                  <button
+                    type="button"
+                    data-testid="copy-rules-cursorrules"
+                    className="sm-btn sm-btn-compact"
+                    onClick={() =>
+                      void copyText('rules-cursor', '.cursorrules template', cursorRulesText)
+                    }
+                  >
+                    {copiedKey === 'rules-cursor' ? <Check size={12} /> : <Copy size={12} />}
+                    {copiedKey === 'rules-cursor' ? 'Copied .cursorrules' : 'Copy .cursorrules'}
+                  </button>
+                </Tooltip>
+                <Tooltip content="Copy the mandatory 5-step SyncMind protocol formatted for Claude Code (CLAUDE.md)." align="end">
+                  <button
+                    type="button"
+                    data-testid="copy-rules-claudemd"
+                    className="sm-btn sm-btn-compact"
+                    onClick={() => void copyText('rules-claude', 'CLAUDE.md template', claudeMdText)}
+                  >
+                    {copiedKey === 'rules-claude' ? <Check size={12} /> : <Copy size={12} />}
+                    {copiedKey === 'rules-claude' ? 'Copied CLAUDE.md' : 'Copy CLAUDE.md'}
+                  </button>
+                </Tooltip>
               </div>
             </div>
-            <p className="sm-subtitle">
-              Ensures every coding session runs preflight, claims a lock, saves dead-ends, submits AC proofs, and hands off cleanly.
-            </p>
             {clipboardFallback && (
               <div className="sm-mt-12" data-testid="clipboard-fallback-box">
                 <div className="sm-card-title">
                   <span>{clipboardFallback.label} (Select &amp; Copy)</span>
                   <button
                     type="button"
-                    className="sm-btn"
+                    className="sm-btn sm-btn-compact"
                     onClick={() => setClipboardFallback(null)}
                   >
                     Dismiss
@@ -510,62 +694,86 @@ export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
               </div>
             )}
           </div>
-        </div>
+        </motion.div>
       )}
 
-      {/* Top KPI Cards — Plain-English 5-Second Clarity */}
-      <div className="sm-grid-4">
-        <div className="sm-card">
-          <div className="sm-card-title">Tracked Tickets</div>
+      {/* Unified 4-Metric KPI Ribbon */}
+      <div className="sm-kpi-ribbon">
+        <div className="sm-kpi-cell">
+          <div className="sm-kpi-head">
+            <span>Tracked Tickets</span>
+            <Database size={13} />
+          </div>
           <div className="sm-kpi-value">{dashboard?.stats.total_issues ?? 0}</div>
-          <div className="sm-subtitle">
+          <div className="sm-meta-text">
             {activeProjectKey ? `Space ${activeProjectKey}` : 'Interactive Demo'}
             {isSandboxPreviewMode ? ` (+${previewIssues.length} preview)` : ''}
           </div>
         </div>
-        <div className="sm-card">
-          <div className="sm-card-title" data-testid="clarity-lock-heading">
-            Who Is Working Now
+
+        <div className="sm-kpi-cell">
+          <div className="sm-kpi-head">
+            <span data-testid="clarity-lock-heading">Who Is Working Now</span>
+            <Lock size={13} />
           </div>
           <div className="sm-kpi-value">{dashboard?.stats.active_leases ?? 0}</div>
-          <div className="sm-subtitle">Active agent locks preventing overwrites</div>
+          <div className="sm-meta-text">Active agent locks preventing overwrites</div>
         </div>
-        <div className="sm-card">
-          <div className="sm-card-title" data-testid="clarity-dead-ends-heading">
-            Known Dead-Ends to Avoid
+
+        <div className="sm-kpi-cell">
+          <div className="sm-kpi-head">
+            <span data-testid="clarity-dead-ends-heading">Known Dead-Ends to Avoid</span>
+            <Ban size={13} />
           </div>
           <div className="sm-kpi-value">{dashboard?.stats.total_dead_ends ?? 0}</div>
-          <div className="sm-subtitle">Failed paths permanently blocked from retry</div>
+          <div className="sm-meta-text">Failed paths permanently blocked from retry</div>
         </div>
-        <div className="sm-card">
-          <div className="sm-card-title" data-testid="clarity-checklist-heading">
-            Acceptance Criteria Alerts
+
+        <div className="sm-kpi-cell">
+          <div className="sm-kpi-head">
+            <span data-testid="clarity-checklist-heading">Acceptance Criteria Alerts</span>
+            <ShieldAlert size={13} />
           </div>
           <div className="sm-kpi-value">
             {(dashboard?.stats.drift_or_blocked ?? 0) + (dashboard?.stats.total_reopens ?? 0)}
           </div>
-          <div className="sm-subtitle">Spec changes, blockers &amp; reopen reviews</div>
+          <div className="sm-meta-text">Spec changes, blockers &amp; reopen reviews</div>
         </div>
       </div>
 
+      {/* Animated Underline Tab Bar */}
       <div className="sm-tabs">
         <button
           className={`sm-tab ${tab === 'sandbox' ? 'sm-tab-active' : ''}`}
           onClick={() => setTab('sandbox')}
         >
+          <Play size={13} />
           4-Step Interactive Demo
+          {tab === 'sandbox' && (
+            <motion.span layoutId="sm-cp-tab-indicator" className="sm-tab-indicator" />
+          )}
         </button>
+
         <button
           className={`sm-tab ${tab === 'health' ? 'sm-tab-active' : ''}`}
           onClick={() => setTab('health')}
         >
+          <LayoutGrid size={13} />
           Project Risk Heatmap ({heatmapIssues.length})
+          {tab === 'health' && (
+            <motion.span layoutId="sm-cp-tab-indicator" className="sm-tab-indicator" />
+          )}
         </button>
+
         <button
           className={`sm-tab ${tab === 'graph' ? 'sm-tab-active' : ''}`}
           onClick={() => setTab('graph')}
         >
+          <GitBranch size={13} />
           Linked Tickets Map
+          {tab === 'graph' && (
+            <motion.span layoutId="sm-cp-tab-indicator" className="sm-tab-indicator" />
+          )}
         </button>
       </div>
 
@@ -573,47 +781,55 @@ export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
         <div>
           {!sandbox ? (
             <div className="sm-card sm-card-white">
-              <div className="sm-card-title">30-Second Cross-Agent Walkthrough</div>
-              <p>
-                Click <strong>Run 4-Step Demo</strong> above to watch two coding agents and the
-                Shadow Reviewer collaborate on a real feature handoff with zero setup:
+              <div className="sm-card-title">
+                <span className="sm-section-title">30-Second Cross-Agent Walkthrough</span>
+                <div className="sm-actions">
+                  <button
+                    className="sm-btn sm-btn-primary"
+                    disabled={runningSandbox}
+                    onClick={handleRunSandbox}
+                  >
+                    <Play size={13} /> Run 4-Step Demo Now
+                  </button>
+                  <Tooltip content="Writes two sample tickets into this Jira space's KVS storage for live heatmap testing." align="end">
+                    <button
+                      className="sm-btn"
+                      disabled={seedingDemo || !activeProjectKey}
+                      onClick={handleSeedDemo}
+                    >
+                      {seedingDemo ? 'Seeding...' : 'Seed Sample Tickets'}
+                    </button>
+                  </Tooltip>
+                </div>
+              </div>
+              <p className="sm-subtitle sm-m0-mb8">
+                Watch two coding agents and the Shadow Reviewer collaborate on a real feature handoff with zero external setup:
               </p>
-              <ol>
-                <li>
-                  <strong>Step 1 — Shared Dead-End Memory &amp; Redaction:</strong> Cursor hits a
-                  failing Redis approach (saved as a permanent dead-end) while an accidental secret
-                  token is scrubbed before storage.
-                </li>
-                <li>
-                  <strong>Step 2 — Conflict Guard &amp; Handoff:</strong> Claude Code is blocked
-                  from overwriting Cursor&apos;s active lock, then inherits the dead-end warning and
-                  spots a conflicting decision on sibling ticket <code>{demoProjectKey}-100</code>.
-                </li>
-                <li>
-                  <strong>Step 3 — Mid-Flight Spec Guard &amp; Audit Proof:</strong> PM adds a new
-                  requirement and updates the linked Confluence spec mid-coding → SyncMind flags
-                  stale assumptions → updated tests achieve 100% verified status.
-                </li>
-                <li>
-                  <strong>Step 4 — Reopen Root-Cause Review:</strong> When the ticket reopens,
-                  SyncMind breaks down causes across Spec Changes, Agent Handoffs, and Proof Gaps.
-                </li>
-              </ol>
-              <div className="sm-actions">
-                <button
-                  className="sm-btn sm-btn-primary"
-                  disabled={runningSandbox}
-                  onClick={handleRunSandbox}
-                >
-                  Run 4-Step Demo Now
-                </button>
-                <button
-                  className="sm-btn"
-                  disabled={seedingDemo || !activeProjectKey}
-                  onClick={handleSeedDemo}
-                >
-                  {seedingDemo ? 'Seeding...' : 'Seed Sample Tickets'}
-                </button>
+              <div className="sm-grid-2">
+                <div className="sm-list-item">
+                  <strong>1. Shared Dead-End Memory &amp; Redaction</strong>
+                  <div className="sm-subtitle">
+                    Cursor hits a failing Redis approach (saved permanently so nobody repeats it) while an accidental secret token is scrubbed before storage.
+                  </div>
+                </div>
+                <div className="sm-list-item">
+                  <strong>2. Conflict Guard &amp; Handoff</strong>
+                  <div className="sm-subtitle">
+                    Claude Code is blocked from overwriting Cursor&apos;s active lock, inherits the dead-end guardrail, and detects a sibling conflict on <code>{demoProjectKey}-100</code>.
+                  </div>
+                </div>
+                <div className="sm-list-item">
+                  <strong>3. Mid-Flight Spec Guard &amp; Audit Proof</strong>
+                  <div className="sm-subtitle">
+                    PM adds a new requirement and updates the linked Confluence spec mid-coding → stale assumptions are flagged → updated tests reach 100% verified.
+                  </div>
+                </div>
+                <div className="sm-list-item">
+                  <strong>4. Reopen Root-Cause Review</strong>
+                  <div className="sm-subtitle">
+                    When the ticket reopens, SyncMind attributes causes across Spec Changes, Agent Handoffs, and Proof Gaps.
+                  </div>
+                </div>
               </div>
             </div>
           ) : (
@@ -627,9 +843,9 @@ export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
                     }`}
                     onClick={() => setActiveEpoch(ep.epoch)}
                   >
-                    <div>
-                      <strong>Step {ep.epoch}</strong> ·{' '}
-                      <span className="sm-pill sm-pill-brand">
+                    <div className="sm-composer-bar">
+                      <strong>Step {ep.epoch}</strong>
+                      <span className={verdictPillClass(ep.verdict)}>
                         {getPlainVerdictLabel(ep.verdict)}
                       </span>
                     </div>
@@ -647,36 +863,28 @@ export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
                     </div>
                     <div className="sm-actions">
                       <span className="sm-pill sm-pill-blocked">
-                        Dead-Ends Guarded: {currentEpoch.dead_end_count}
+                        Dead-Ends: {currentEpoch.dead_end_count}
                       </span>
                       <span className="sm-pill sm-pill-purple">
                         Secrets Scrubbed: {currentEpoch.redaction_count}
                       </span>
-                      <span
-                        className={`sm-pill ${
-                          currentEpoch.verdict === 'PASS'
-                            ? 'sm-pill-pass'
-                            : currentEpoch.verdict === 'DRIFT'
-                              ? 'sm-pill-drift'
-                              : 'sm-pill-neutral'
-                        }`}
-                      >
+                      <span className={verdictPillClass(currentEpoch.verdict)}>
                         {getPlainVerdictLabel(currentEpoch.verdict)} ({currentEpoch.coverage_score}%)
                       </span>
                       {activeEpoch > 1 && (
                         <button
-                          className="sm-btn"
+                          className="sm-btn sm-btn-compact"
                           onClick={() => setActiveEpoch(activeEpoch - 1)}
                         >
-                          ← Prev Step
+                          <ArrowLeft size={12} /> Prev
                         </button>
                       )}
                       {activeEpoch < 4 && (
                         <button
-                          className="sm-btn sm-btn-primary"
+                          className="sm-btn sm-btn-primary sm-btn-compact"
                           onClick={() => setActiveEpoch(activeEpoch + 1)}
                         >
-                          Next Step →
+                          Next <ArrowRight size={12} />
                         </button>
                       )}
                     </div>
@@ -684,13 +892,16 @@ export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
 
                   {currentEpoch.collisions.length > 0 && (
                     <div className="sm-banner sm-banner-error">
-                      <strong>Sibling Ticket Conflict Detected:</strong>{' '}
-                      {currentEpoch.collisions.map((c) => c.summary).join(' | ')}
+                      <ShieldAlert size={15} className="sm-banner-icon" />
+                      <span>
+                        <strong>Sibling Ticket Conflict Detected:</strong>{' '}
+                        {currentEpoch.collisions.map((c) => c.summary).join(' | ')}
+                      </span>
                     </div>
                   )}
 
-                  <div className="sm-grid-2">
-                    <div className="sm-card">
+                  <div className="sm-workspace-grid">
+                    <div className="sm-card-sunken">
                       <div className="sm-card-title">What Happened</div>
                       <ul className="sm-list">
                         {currentEpoch.events.map((ev, i) => (
@@ -701,7 +912,7 @@ export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
                       </ul>
                     </div>
 
-                    <div className="sm-card">
+                    <div className="sm-card-sunken">
                       <div className="sm-card-title">Linked Tickets Map</div>
                       <BlastRadiusSvg
                         centerKey={currentEpoch.state.issue_key}
@@ -714,10 +925,12 @@ export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
                   </div>
 
                   {currentEpoch.receipt && (
-                    <div className="sm-card sm-mb-12">
+                    <div className="sm-card-sunken sm-mb-12">
                       <div className="sm-card-title">
-                        <span>Acceptance Criteria Verification</span>
-                        <span className="sm-pill sm-pill-pass">
+                        <span className="sm-section-title">
+                          <ShieldCheck size={14} /> Acceptance Criteria Verification
+                        </span>
+                        <span className={verdictPillClass(currentEpoch.receipt.verdict)}>
                           {getPlainVerdictLabel(currentEpoch.receipt.verdict)} (
                           {currentEpoch.receipt.coverage_score}%)
                         </span>
@@ -729,7 +942,7 @@ export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
                               <th>AC</th>
                               <th>Requirement</th>
                               <th>Status</th>
-                              <th>Confidence</th>
+                              <th>Conf.</th>
                               <th>Evidence Refs</th>
                             </tr>
                           </thead>
@@ -752,14 +965,14 @@ export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
                   )}
 
                   {currentEpoch.autopsy && (
-                    <div className="sm-card sm-mb-12">
+                    <div className="sm-card-sunken sm-mb-12">
                       <div className="sm-card-title">
                         <span>Reopen Root-Cause Review</span>
                         <span className="sm-pill sm-pill-blocked">
                           {currentEpoch.autopsy.from_status} → {currentEpoch.autopsy.to_status}
                         </span>
                       </div>
-                      <p>
+                      <p className="sm-m0-mb8">
                         <strong>Primary Cause:</strong> {currentEpoch.autopsy.primary_cause}
                       </p>
                       <div className="sm-grid-2">
@@ -774,13 +987,21 @@ export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
                   )}
 
                   <details className="sm-card sm-details" data-testid="engine-details">
-                    <summary>Engine Details (Vector Clock, Token Compression &amp; Kernel Telemetry)</summary>
-                    <p className="sm-subtitle">
+                    <summary>
+                      <span className="sm-title-group">
+                        <SlidersHorizontal size={13} />
+                        <span>
+                          Engine Details (Vector Clock, Token Compression &amp; Kernel Telemetry)
+                        </span>
+                      </span>
+                      <ChevronDown size={14} />
+                    </summary>
+                    <p className="sm-meta-text">
                       Vector Clock: (J:{currentEpoch.clock.J}, C:{currentEpoch.clock.C}, A:
                       {currentEpoch.clock.A}) · Role: {currentEpoch.lens.role} · Format:{' '}
                       {currentEpoch.lens.format.toUpperCase()} · Tokens:{' '}
-                      {currentEpoch.lens.raw_estimated_tokens} → {currentEpoch.lens.estimated_tokens}{' '}
-                      ({currentEpoch.lens.savings_pct}% saved
+                      {currentEpoch.lens.raw_estimated_tokens} →{' '}
+                      {currentEpoch.lens.estimated_tokens} ({currentEpoch.lens.savings_pct}% saved
                       {currentEpoch.lens.toon_savings_pct !== undefined
                         ? `, TOON -${currentEpoch.lens.toon_savings_pct}%`
                         : ''}
@@ -801,39 +1022,44 @@ export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
         <div className="sm-card sm-card-white">
           <div className="sm-card-title">
             <div className="sm-title-group">
-              <span>Project Risk Heatmap</span>
+              <span className="sm-section-title">
+                <LayoutGrid size={14} /> Project Risk Heatmap
+              </span>
               {isSandboxPreviewMode && <span className="sm-pill sm-pill-purple">DEMO PREVIEW</span>}
+              <span className="sm-meta-text">{heatmapIssues.length} ticket(s)</span>
             </div>
             <div className="sm-actions">
-              <button
-                className="sm-btn"
-                disabled={seedingDemo || !activeProjectKey}
-                onClick={handleSeedDemo}
-              >
-                Seed Sample Tickets
-              </button>
-              <button
-                className="sm-btn"
-                disabled={seedingDemo || !activeProjectKey}
-                onClick={handleResetDemo}
-              >
-                Reset Demo
-              </button>
-              <span>{heatmapIssues.length} tickets</span>
+              <Tooltip content="Seed two sample Jira records into Forge KVS for quick exploration.">
+                <button
+                  className="sm-btn sm-btn-compact"
+                  disabled={seedingDemo || !activeProjectKey}
+                  onClick={handleSeedDemo}
+                >
+                  Seed Sample Tickets
+                </button>
+              </Tooltip>
+              <Tooltip content="Remove seeded demo records from Forge KVS." align="end">
+                <button
+                  className="sm-btn sm-btn-compact"
+                  disabled={seedingDemo || !activeProjectKey}
+                  onClick={handleResetDemo}
+                >
+                  <RotateCcw size={12} /> Reset Demo
+                </button>
+              </Tooltip>
             </div>
           </div>
           {heatmapIssues.length === 0 ? (
-            <p className="sm-subtitle">
+            <div className="sm-empty-state">
               {activeProjectKey ? (
-                <>
-                  No Jira tickets tracked in space {activeProjectKey} yet. Open any ticket in{' '}
-                  {activeProjectKey}, click <strong>Seed Sample Tickets</strong>, or run the 4-Step
-                  Demo!
-                </>
+                <span>
+                  No Jira tickets tracked in space <strong>{activeProjectKey}</strong> yet. Open
+                  any ticket, click <strong>Seed Sample Tickets</strong>, or run the 4-Step Demo.
+                </span>
               ) : (
-                <>No Jira spaces found yet — run the 4-Step Demo or create a Space.</>
+                <span>No Jira spaces found yet — run the 4-Step Demo or create a Space.</span>
               )}
-            </p>
+            </div>
           ) : (
             <div className="sm-heatmap-grid">
               {heatmapIssues.map((iss) => (
@@ -844,19 +1070,34 @@ export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
                   className={heatClass(iss.last_verdict, iss.reopen_count, iss.dead_end_count)}
                   onClick={() => void handleHeatmapCardClick(iss.issue_key)}
                 >
-                  <div className="sm-title-group">
-                    <strong>{iss.issue_key}</strong>
-                    <span className="sm-pill sm-pill-neutral">
-                      {getPlainVerdictLabel(iss.last_verdict)}
-                    </span>
-                    {!isSandboxPreviewMode && (
-                      <span className="sm-pill sm-pill-brand">Open Ticket →</span>
+                  <div className="sm-composer-bar">
+                    <div className="sm-title-group">
+                      <strong>{iss.issue_key}</strong>
+                      <span className={verdictPillClass(iss.last_verdict)}>
+                        {getPlainVerdictLabel(iss.last_verdict)}
+                      </span>
+                    </div>
+                    {!isSandboxPreviewMode ? (
+                      <span className="sm-meta-text" style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}>
+                        Open <ArrowUpRight size={12} />
+                      </span>
+                    ) : (
+                      <span className="sm-meta-text">Preview</span>
                     )}
                   </div>
-                  <p className="sm-subtitle">{iss.issue_summary || iss.issue_status}</p>
-                  <div className="sm-subtitle">
-                    {iss.lease_holder ? `Locked by ${iss.lease_holder.client}` : 'Unlocked'} ·
-                    Dead-ends: {iss.dead_end_count} · Reopens: {iss.reopen_count}
+                  <div className="sm-subtitle">{iss.issue_summary || iss.issue_status}</div>
+                  <div className="sm-heat-footer">
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                      <span
+                        className={`sm-status-dot ${
+                          iss.lease_holder ? 'sm-status-dot-live' : 'sm-status-dot-idle'
+                        }`}
+                      />
+                      {iss.lease_holder ? iss.lease_holder.client : 'Unlocked'}
+                    </span>
+                    <span>
+                      Dead-ends: {iss.dead_end_count} · Reopens: {iss.reopen_count}
+                    </span>
                   </div>
                 </button>
               ))}
@@ -869,10 +1110,12 @@ export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
         <div className="sm-card sm-card-white">
           <div className="sm-card-title">
             <div className="sm-title-group">
-              <span>Linked Tickets Map</span>
+              <span className="sm-section-title">
+                <GitBranch size={14} /> Linked Tickets Map
+              </span>
               {isSandboxPreviewMode && <span className="sm-pill sm-pill-purple">DEMO PREVIEW</span>}
             </div>
-            <span>{demoProjectKey}</span>
+            <span className="sm-meta-text">{demoProjectKey}</span>
           </div>
           <BlastRadiusSvg
             centerKey={currentEpoch?.state.issue_key ?? demoProjectKey}
@@ -880,7 +1123,7 @@ export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
               currentEpoch?.state.issue_summary ??
               (activeProjectKey ? `Space ${activeProjectKey}` : 'Sandbox Preview')
             }
-            verdict={currentEpoch?.verdict ?? `${heatmapIssues.length} ISSUES`}
+            verdict={currentEpoch?.verdict ?? `${heatmapIssues.length} TICKETS`}
             projectIssues={heatmapIssues}
             neighbors={currentEpoch?.state.neighbors}
             collisions={currentEpoch?.collisions}

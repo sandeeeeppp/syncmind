@@ -8,7 +8,10 @@
     "build": "tsc --noEmit && vite build"
   },
   "dependencies": {
+    "@atlaskit/tokens": "^20.15.0",
     "@forge/bridge": "^5.0.0",
+    "lucide-react": "^1.89.0",
+    "motion": "^15.0.2",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
     "syncmind": "file:../.."
