@@ -1,6 +1,22 @@
 import React, { useEffect, useState } from 'react';
-import { invoke } from '@forge/bridge';
+import { invoke, router } from '@forge/bridge';
 import type { ProjectDashboardData, SandboxEpochSnapshot, SandboxSimulationResult } from '../types';
+import {
+  getControlPlaneClarityBanner,
+  getPlainVerdictLabel,
+  openHeatmapIssue
+} from '../utils/clarity';
+import {
+  ADMIN_MCP_URL,
+  buildClaudeMdTemplate,
+  buildCursorRulesTemplate,
+  buildIdeConnectSpecs,
+  buildStarterPrompt,
+  openAdminMcpSettings,
+  type IdeTargetId
+} from '../utils/onboarding';
+
+const MCP_ENDPOINT = 'https://mcp.atlassian.com/forge/e92f7179-53ac-43b6-b9e4-09f1a379474c';
 import { BlastRadiusSvg } from './BlastRadiusSvg';
 
 interface AccessibleProject {
@@ -15,9 +31,9 @@ interface ProjectPageViewProps {
 }
 
 function heatClass(verdict: string | null, reopenCount: number, deadEnds: number): string {
-  if (verdict === 'BLOCKED' || reopenCount > 0) return 'sm-heat-cell sm-heat-high';
-  if (verdict === 'DRIFT' || deadEnds > 0) return 'sm-heat-cell sm-heat-med';
-  return 'sm-heat-cell sm-heat-low';
+  if (verdict === 'BLOCKED' || reopenCount > 0) return 'sm-heat-cell sm-heat-btn sm-heat-high';
+  if (verdict === 'DRIFT' || deadEnds > 0) return 'sm-heat-cell sm-heat-btn sm-heat-med';
+  return 'sm-heat-cell sm-heat-btn sm-heat-low';
 }
 
 export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
@@ -36,10 +52,17 @@ export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
   const [runningSandbox, setRunningSandbox] = useState(false);
   const [seedingDemo, setSeedingDemo] = useState(false);
   const [showOnboarding, setShowOnboarding] = useState(false);
+  const [selectedIde, setSelectedIde] = useState<IdeTargetId>('cursor');
+  const [clipboardFallback, setClipboardFallback] = useState<{ label: string; text: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
   const demoProjectKey = activeProjectKey || 'SANDBOX';
+  const ideSpecs = buildIdeConnectSpecs(MCP_ENDPOINT);
+  const activeIdeSpec = ideSpecs[selectedIde];
+  const cursorRulesText = buildCursorRulesTemplate(MCP_ENDPOINT);
+  const claudeMdText = buildClaudeMdTemplate(MCP_ENDPOINT);
+  const starterPrompt = buildStarterPrompt(demoProjectKey, MCP_ENDPOINT);
 
   const discoverProjects = async () => {
     setLoadingDash(true);
@@ -147,9 +170,34 @@ export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
   const copyText = async (label: string, text: string) => {
     try {
       await navigator.clipboard.writeText(text);
+      setClipboardFallback(null);
       setNotice(`${label} copied to clipboard.`);
     } catch {
-      setNotice(`${label} displayed below (clipboard unavailable in iframe).`);
+      setClipboardFallback({ label, text });
+      setNotice(`${label} shown below (clipboard unavailable in iframe — select & copy).`);
+    }
+  };
+
+  const handleIdeConnect = (ide: IdeTargetId) => {
+    setSelectedIde(ide);
+    const spec = ideSpecs[ide];
+    if (spec.cliCommand) {
+      void copyText(`${spec.label} CLI command`, spec.cliCommand);
+    } else {
+      void copyText(`${spec.configFileName} fallback config`, spec.configJson);
+    }
+  };
+
+  const handleOpenAdminMcp = async () => {
+    try {
+      await openAdminMcpSettings((url) => router.open(url));
+      setNotice(
+        'Opened Atlassian Admin (admin.atlassian.com) — enable syncmind-mcp-server under Apps → Sites → Connected apps.'
+      );
+    } catch {
+      setNotice(
+        `Open ${ADMIN_MCP_URL} in a new tab → Apps → Sites → [Your Site] → Connected apps → enable syncmind-mcp-server.`
+      );
     }
   };
 
@@ -185,8 +233,24 @@ export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
   const heatmapIssues = liveIssues.length > 0 ? liveIssues : previewIssues;
   const isSandboxPreviewMode = liveIssues.length === 0 && previewIssues.length > 0;
 
-  const mcpEndpoint = 'https://mcp.atlassian.com/forge/e92f7179-53ac-43b6-b9e4-09f1a379474c';
-  const starterPrompt = `Before editing any file for ${demoProjectKey} tickets, connect to SyncMind MCP (${mcpEndpoint}) and call:\n1. syncmind-preflight(issueKey="${demoProjectKey}-101", role="implementer", client="cursor", model="claude-3.7", sessionId="sess-1")\n2. syncmind-acquire-lease(issueKey="${demoProjectKey}-101", intent="Implement AC", ttlSeconds=900, client="cursor", model="claude-3.7", sessionId="sess-1")\n3. syncmind-checkpoint(...) after dead-ends/decisions\n4. syncmind-submit-evidence(...) + syncmind-resolve-loop(...)`;
+  const clarityBanner = getControlPlaneClarityBanner(
+    dashboard?.stats,
+    activeProjectKey,
+    isSandboxPreviewMode
+  );
+
+  const handleHeatmapCardClick = async (issueKey: string) => {
+    try {
+      const outcome = await openHeatmapIssue(issueKey, isSandboxPreviewMode, (loc) =>
+        router.open(loc)
+      );
+      if (!outcome.navigated && outcome.notice) {
+        setNotice(outcome.notice);
+      }
+    } catch {
+      setNotice(`Unable to navigate directly to ${issueKey} from this view.`);
+    }
+  };
 
   return (
     <div className="sm-shell">
@@ -196,11 +260,11 @@ export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
             <h2 className="sm-title">
               SyncMind Control Plane{activeProjectKey ? ` · Space ${activeProjectKey}` : ''}
             </h2>
-            <span className="sm-pill sm-pill-brand">$0 LLM · Zero External Egress</span>
+            <span className="sm-pill sm-pill-brand">Zero External AI Calls</span>
             <span className="sm-pill sm-pill-pass">Runs on Atlassian Ready</span>
           </div>
           <p className="sm-subtitle">
-            Shared Dead-End Memory · Mid-Flight Drift Guard · Shadow Audit Receipts
+            Shared Dead-End Memory · Live Spec-Change Guard · Verified Requirement Proofs
           </p>
         </div>
 
@@ -244,6 +308,8 @@ export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
             {runningSandbox ? 'Running Walkthrough...' : 'Run 4-Step Demo'}
           </button>
           <button
+            type="button"
+            data-testid="connect-ide-btn"
             className="sm-btn"
             onClick={() => setShowOnboarding((prev) => !prev)}
           >
@@ -252,11 +318,28 @@ export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
           <button
             className="sm-btn"
             disabled={loadingDash}
-            onClick={() => (activeProjectKey ? void loadDashboard(activeProjectKey) : void discoverProjects())}
+            onClick={() =>
+              activeProjectKey ? void loadDashboard(activeProjectKey) : void discoverProjects()
+            }
           >
             Refresh
           </button>
         </div>
+      </div>
+
+      {/* 5-Second Plain-English Status Banner */}
+      <div
+        data-testid="clarity-status-banner"
+        className={`sm-banner ${
+          clarityBanner.tone === 'drift'
+            ? 'sm-banner-drift'
+            : clarityBanner.tone === 'pass'
+              ? 'sm-banner-pass'
+              : 'sm-banner-info'
+        }`}
+      >
+        <strong>{clarityBanner.headline}</strong>
+        {clarityBanner.detail && <div className="sm-subtitle">{clarityBanner.detail}</div>}
       </div>
 
       {error && <div className="sm-banner sm-banner-error">{error}</div>}
@@ -274,52 +357,194 @@ export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
       )}
 
       {showOnboarding && (
-        <div className="sm-card sm-card-white sm-mb-12">
+        <div data-testid="onboarding-panel" className="sm-card sm-card-white sm-mb-12">
           <div className="sm-card-title">
-            <span>Connect Cursor / Claude Code / Antigravity to SyncMind MCP</span>
-            <button
-              className="sm-btn sm-btn-primary"
-              onClick={() => void copyText('IDE MCP Starter Prompt', starterPrompt)}
-            >
-              Copy Starter Prompt
-            </button>
+            <span>1-Click IDE &amp; AI Agent Onboarding (Forge MCP)</span>
+            <div className="sm-actions">
+              <button
+                type="button"
+                data-testid="admin-mcp-shortcut"
+                className="sm-btn"
+                onClick={() => void handleOpenAdminMcp()}
+              >
+                Open Atlassian Admin MCP Settings
+              </button>
+              <button
+                type="button"
+                className="sm-btn sm-btn-primary"
+                onClick={() => void copyText('IDE MCP Starter Prompt', starterPrompt)}
+              >
+                Copy Starter Prompt
+              </button>
+            </div>
           </div>
-          <ol className="sm-onboarding-list">
-            <li>Open <strong>admin.atlassian.com</strong> → <strong>Apps → Sites → [Your Site] → Connected apps</strong>.</li>
-            <li>Locate <strong>SyncMind</strong> (<code>syncmind-mcp-server</code>) and toggle <strong>Tools ON</strong>.</li>
-            <li>Connect Cursor, Claude Code, or Antigravity to SyncMind&apos;s exact Forge MCP server URL via Atlassian OAuth: <code>{mcpEndpoint}</code></li>
-            <li>Paste the starter prompt below into your agent so it shares dead-ends, drift clocks, and AC proofs automatically:</li>
-          </ol>
-          <pre className="sm-code">{starterPrompt}</pre>
+
+          <p className="sm-subtitle sm-m0-mb8">
+            <strong>Step 1 (Site Admin — once):</strong> Open <code>admin.atlassian.com</code> →{' '}
+            <strong>Apps → Sites → [Your Site] → Connected apps</strong> → enable{' '}
+            <code>syncmind-mcp-server</code> tools.
+          </p>
+          <p className="sm-subtitle sm-m0-mb8">
+            <strong>Step 2 (Connect your IDE — 1 click):</strong> Endpoint{' '}
+            <code>{MCP_ENDPOINT}</code>
+          </p>
+
+          <div className="sm-ide-grid sm-mb-12">
+            <a
+              data-testid="ide-connect-cursor"
+              className={`sm-btn sm-ide-btn ${selectedIde === 'cursor' ? 'sm-ide-btn-active' : ''}`}
+              href={ideSpecs.cursor.deepLinkUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={() => handleIdeConnect('cursor')}
+            >
+              <strong>{ideSpecs.cursor.label}</strong>
+              <span className="sm-subtitle">{ideSpecs.cursor.shortDesc}</span>
+            </a>
+
+            <button
+              type="button"
+              data-testid="ide-connect-claude"
+              className={`sm-btn sm-ide-btn ${selectedIde === 'claude' ? 'sm-ide-btn-active' : ''}`}
+              onClick={() => handleIdeConnect('claude')}
+            >
+              <strong>{ideSpecs.claude.label}</strong>
+              <span className="sm-subtitle">{ideSpecs.claude.shortDesc}</span>
+            </button>
+
+            <button
+              type="button"
+              data-testid="ide-connect-agy"
+              className={`sm-btn sm-ide-btn ${selectedIde === 'agy' ? 'sm-ide-btn-active' : ''}`}
+              onClick={() => handleIdeConnect('agy')}
+            >
+              <strong>{ideSpecs.agy.label}</strong>
+              <span className="sm-subtitle">{ideSpecs.agy.shortDesc}</span>
+            </button>
+
+            <a
+              data-testid="ide-connect-vscode"
+              className={`sm-btn sm-ide-btn ${selectedIde === 'vscode' ? 'sm-ide-btn-active' : ''}`}
+              href={ideSpecs.vscode.deepLinkUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={() => handleIdeConnect('vscode')}
+            >
+              <strong>{ideSpecs.vscode.label}</strong>
+              <span className="sm-subtitle">{ideSpecs.vscode.shortDesc}</span>
+            </a>
+          </div>
+
+          <div className="sm-card sm-mb-12">
+            <div className="sm-card-title">
+              <span>
+                {activeIdeSpec.label} — Manual Fallback ({activeIdeSpec.configFileName})
+              </span>
+              <div className="sm-actions">
+                {activeIdeSpec.cliCommand && (
+                  <button
+                    type="button"
+                    className="sm-btn"
+                    onClick={() =>
+                      void copyText(`${activeIdeSpec.label} CLI`, activeIdeSpec.cliCommand!)
+                    }
+                  >
+                    Copy CLI Command
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="sm-btn"
+                  onClick={() =>
+                    void copyText(activeIdeSpec.configFileName, activeIdeSpec.configJson)
+                  }
+                >
+                  Copy {activeIdeSpec.configFileName}
+                </button>
+              </div>
+            </div>
+            {activeIdeSpec.cliCommand && (
+              <pre className="sm-code sm-m0-mb8">{activeIdeSpec.cliCommand}</pre>
+            )}
+            <pre className="sm-code">{activeIdeSpec.configJson}</pre>
+          </div>
+
+          <div className="sm-card">
+            <div className="sm-card-title">
+              <span>Step 3 — Add Agent Working-Memory Rules to Your Repo</span>
+              <div className="sm-actions">
+                <button
+                  type="button"
+                  data-testid="copy-rules-cursorrules"
+                  className="sm-btn"
+                  onClick={() => void copyText('.cursorrules template', cursorRulesText)}
+                >
+                  Copy .cursorrules
+                </button>
+                <button
+                  type="button"
+                  data-testid="copy-rules-claudemd"
+                  className="sm-btn"
+                  onClick={() => void copyText('CLAUDE.md template', claudeMdText)}
+                >
+                  Copy CLAUDE.md
+                </button>
+              </div>
+            </div>
+            <p className="sm-subtitle">
+              Ensures every coding session runs preflight, claims a lock, saves dead-ends, submits AC proofs, and hands off cleanly.
+            </p>
+            {clipboardFallback && (
+              <div className="sm-mt-12" data-testid="clipboard-fallback-box">
+                <div className="sm-card-title">
+                  <span>{clipboardFallback.label} (Select &amp; Copy)</span>
+                  <button
+                    type="button"
+                    className="sm-btn"
+                    onClick={() => setClipboardFallback(null)}
+                  >
+                    Dismiss
+                  </button>
+                </div>
+                <pre className="sm-code">{clipboardFallback.text}</pre>
+              </div>
+            )}
+          </div>
         </div>
       )}
 
-      {/* Top KPI Cards (3 Core Value Props + Volume) */}
+      {/* Top KPI Cards — Plain-English 5-Second Clarity */}
       <div className="sm-grid-4">
         <div className="sm-card">
-          <div className="sm-card-title">Tracked Issues</div>
+          <div className="sm-card-title">Tracked Tickets</div>
           <div className="sm-kpi-value">{dashboard?.stats.total_issues ?? 0}</div>
           <div className="sm-subtitle">
-            {activeProjectKey ? `Space ${activeProjectKey}` : 'Sandbox Mode'}
-            {isSandboxPreviewMode ? ` (+${previewIssues.length} demo)` : ''}
+            {activeProjectKey ? `Space ${activeProjectKey}` : 'Interactive Demo'}
+            {isSandboxPreviewMode ? ` (+${previewIssues.length} preview)` : ''}
           </div>
         </div>
         <div className="sm-card">
-          <div className="sm-card-title">Active Agent Locks</div>
+          <div className="sm-card-title" data-testid="clarity-lock-heading">
+            Who Is Working Now
+          </div>
           <div className="sm-kpi-value">{dashboard?.stats.active_leases ?? 0}</div>
-          <div className="sm-subtitle">Prevents parallel agent overwrites</div>
+          <div className="sm-subtitle">Active agent locks preventing overwrites</div>
         </div>
         <div className="sm-card">
-          <div className="sm-card-title">Shared Dead-End Memory</div>
+          <div className="sm-card-title" data-testid="clarity-dead-ends-heading">
+            Known Dead-Ends to Avoid
+          </div>
           <div className="sm-kpi-value">{dashboard?.stats.total_dead_ends ?? 0}</div>
-          <div className="sm-subtitle">&quot;Do Not Retry&quot; guardrails kept</div>
+          <div className="sm-subtitle">Failed paths permanently blocked from retry</div>
         </div>
         <div className="sm-card">
-          <div className="sm-card-title">Drift &amp; Reopen Guards</div>
+          <div className="sm-card-title" data-testid="clarity-checklist-heading">
+            Acceptance Criteria Alerts
+          </div>
           <div className="sm-kpi-value">
             {(dashboard?.stats.drift_or_blocked ?? 0) + (dashboard?.stats.total_reopens ?? 0)}
           </div>
-          <div className="sm-subtitle">Shadow Audits &amp; Reopen Autopsies</div>
+          <div className="sm-subtitle">Spec changes, blockers &amp; reopen reviews</div>
         </div>
       </div>
 
@@ -350,28 +575,28 @@ export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
             <div className="sm-card sm-card-white">
               <div className="sm-card-title">30-Second Cross-Agent Walkthrough</div>
               <p>
-                Click <strong>Run 4-Step Demo</strong> above to watch two coding agents + Rovo Shadow
-                Reviewer work through a real feature handoff without setup:
+                Click <strong>Run 4-Step Demo</strong> above to watch two coding agents and the
+                Shadow Reviewer collaborate on a real feature handoff with zero setup:
               </p>
               <ol>
                 <li>
-                  <strong>Step 1 — Shared Dead-End Memory &amp; Redaction:</strong> Cursor hits a failing
-                  Redis path (saved permanently as <code>DO_NOT_RETRY</code>) while an accidental{' '}
-                  <code>ATATT3x...</code> secret is scrubbed before storage.
+                  <strong>Step 1 — Shared Dead-End Memory &amp; Redaction:</strong> Cursor hits a
+                  failing Redis approach (saved as a permanent dead-end) while an accidental secret
+                  token is scrubbed before storage.
                 </li>
                 <li>
-                  <strong>Step 2 — Conflict Guard &amp; Handoff:</strong> Claude Code is blocked from
-                  overwriting Cursor&apos;s active lock, then receives the &quot;Do Not Retry&quot; handoff and
-                  spots a contract conflict on sibling ticket <code>{demoProjectKey}-100</code>.
+                  <strong>Step 2 — Conflict Guard &amp; Handoff:</strong> Claude Code is blocked
+                  from overwriting Cursor&apos;s active lock, then inherits the dead-end warning and
+                  spots a conflicting decision on sibling ticket <code>{demoProjectKey}-100</code>.
                 </li>
                 <li>
-                  <strong>Step 3 — Mid-Flight Drift Guard &amp; Shadow Audit:</strong> PM adds AC-3 &amp;
-                  updates the Confluence ADR mid-coding → Drift Guard flags stale assumptions →
-                  updated tests achieve a <code>PASS</code> (100%) Shadow Audit Receipt.
+                  <strong>Step 3 — Mid-Flight Spec Guard &amp; Audit Proof:</strong> PM adds a new
+                  requirement and updates the linked Confluence spec mid-coding → SyncMind flags
+                  stale assumptions → updated tests achieve 100% verified status.
                 </li>
                 <li>
-                  <strong>Step 4 — Reopen Root-Cause Autopsy:</strong> When the ticket reopens,
-                  SyncMind attributes root causes across Spec Drift, Agent Handoff, and Evidence Gaps.
+                  <strong>Step 4 — Reopen Root-Cause Review:</strong> When the ticket reopens,
+                  SyncMind breaks down causes across Spec Changes, Agent Handoffs, and Proof Gaps.
                 </li>
               </ol>
               <div className="sm-actions">
@@ -405,7 +630,7 @@ export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
                     <div>
                       <strong>Step {ep.epoch}</strong> ·{' '}
                       <span className="sm-pill sm-pill-brand">
-                        Clock ({ep.clock.J},{ep.clock.C},{ep.clock.A})
+                        {getPlainVerdictLabel(ep.verdict)}
                       </span>
                     </div>
                     <div className="sm-subtitle">{ep.title.replace(/^Epoch \d+ — /, '')}</div>
@@ -422,7 +647,7 @@ export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
                     </div>
                     <div className="sm-actions">
                       <span className="sm-pill sm-pill-blocked">
-                        Do Not Retry: {currentEpoch.dead_end_count}
+                        Dead-Ends Guarded: {currentEpoch.dead_end_count}
                       </span>
                       <span className="sm-pill sm-pill-purple">
                         Secrets Scrubbed: {currentEpoch.redaction_count}
@@ -436,7 +661,7 @@ export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
                               : 'sm-pill-neutral'
                         }`}
                       >
-                        {currentEpoch.verdict} ({currentEpoch.coverage_score}%)
+                        {getPlainVerdictLabel(currentEpoch.verdict)} ({currentEpoch.coverage_score}%)
                       </span>
                       {activeEpoch > 1 && (
                         <button
@@ -459,7 +684,7 @@ export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
 
                   {currentEpoch.collisions.length > 0 && (
                     <div className="sm-banner sm-banner-error">
-                      <strong>Sibling Collision Detected:</strong>{' '}
+                      <strong>Sibling Ticket Conflict Detected:</strong>{' '}
                       {currentEpoch.collisions.map((c) => c.summary).join(' | ')}
                     </div>
                   )}
@@ -491,9 +716,10 @@ export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
                   {currentEpoch.receipt && (
                     <div className="sm-card sm-mb-12">
                       <div className="sm-card-title">
-                        <span>Shadow Audit Receipt (AC Verification)</span>
+                        <span>Acceptance Criteria Verification</span>
                         <span className="sm-pill sm-pill-pass">
-                          {currentEpoch.receipt.verdict} ({currentEpoch.receipt.coverage_score}%)
+                          {getPlainVerdictLabel(currentEpoch.receipt.verdict)} (
+                          {currentEpoch.receipt.coverage_score}%)
                         </span>
                       </div>
                       <div className="sm-table-wrap">
@@ -510,7 +736,9 @@ export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
                           <tbody>
                             {currentEpoch.receipt.ac_matrix.map((row) => (
                               <tr key={row.ac_id}>
-                                <td><strong>{row.ac_id}</strong></td>
+                                <td>
+                                  <strong>{row.ac_id}</strong>
+                                </td>
                                 <td>{row.requirement}</td>
                                 <td>{row.status}</td>
                                 <td>{Math.round(row.confidence * 100)}%</td>
@@ -526,7 +754,7 @@ export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
                   {currentEpoch.autopsy && (
                     <div className="sm-card sm-mb-12">
                       <div className="sm-card-title">
-                        <span>3-Lane Reopen Autopsy</span>
+                        <span>Reopen Root-Cause Review</span>
                         <span className="sm-pill sm-pill-blocked">
                           {currentEpoch.autopsy.from_status} → {currentEpoch.autopsy.to_status}
                         </span>
@@ -545,15 +773,18 @@ export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
                     </div>
                   )}
 
-                  <details className="sm-card sm-details">
-                    <summary>
-                      Engine Details (Vector Clock, Context Compression: {currentEpoch.lens.raw_estimated_tokens} → {currentEpoch.lens.estimated_tokens} tok / {currentEpoch.lens.savings_pct}% saved)
-                    </summary>
+                  <details className="sm-card sm-details" data-testid="engine-details">
+                    <summary>Engine Details (Vector Clock, Token Compression &amp; Kernel Telemetry)</summary>
                     <p className="sm-subtitle">
-                      Role: {currentEpoch.lens.role} · Format: {currentEpoch.lens.format.toUpperCase()}
+                      Vector Clock: (J:{currentEpoch.clock.J}, C:{currentEpoch.clock.C}, A:
+                      {currentEpoch.clock.A}) · Role: {currentEpoch.lens.role} · Format:{' '}
+                      {currentEpoch.lens.format.toUpperCase()} · Tokens:{' '}
+                      {currentEpoch.lens.raw_estimated_tokens} → {currentEpoch.lens.estimated_tokens}{' '}
+                      ({currentEpoch.lens.savings_pct}% saved
                       {currentEpoch.lens.toon_savings_pct !== undefined
-                        ? ` · Tabular savings: -${currentEpoch.lens.toon_savings_pct}%`
+                        ? `, TOON -${currentEpoch.lens.toon_savings_pct}%`
                         : ''}
+                      ) · Reconciliation: Jaccard ≥ 0.72 + clause polarity guard
                     </p>
                     {currentEpoch.toon_preview && (
                       <pre className="sm-code">{currentEpoch.toon_preview}</pre>
@@ -574,13 +805,21 @@ export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
               {isSandboxPreviewMode && <span className="sm-pill sm-pill-purple">DEMO PREVIEW</span>}
             </div>
             <div className="sm-actions">
-              <button className="sm-btn" disabled={seedingDemo || !activeProjectKey} onClick={handleSeedDemo}>
+              <button
+                className="sm-btn"
+                disabled={seedingDemo || !activeProjectKey}
+                onClick={handleSeedDemo}
+              >
                 Seed Sample Tickets
               </button>
-              <button className="sm-btn" disabled={seedingDemo || !activeProjectKey} onClick={handleResetDemo}>
+              <button
+                className="sm-btn"
+                disabled={seedingDemo || !activeProjectKey}
+                onClick={handleResetDemo}
+              >
                 Reset Demo
               </button>
-              <span>{heatmapIssues.length} issues</span>
+              <span>{heatmapIssues.length} tickets</span>
             </div>
           </div>
           {heatmapIssues.length === 0 ? (
@@ -588,7 +827,8 @@ export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
               {activeProjectKey ? (
                 <>
                   No Jira tickets tracked in space {activeProjectKey} yet. Open any ticket in{' '}
-                  {activeProjectKey}, click <strong>Seed Sample Tickets</strong>, or run the 4-Step Demo!
+                  {activeProjectKey}, click <strong>Seed Sample Tickets</strong>, or run the 4-Step
+                  Demo!
                 </>
               ) : (
                 <>No Jira spaces found yet — run the 4-Step Demo or create a Space.</>
@@ -597,25 +837,28 @@ export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
           ) : (
             <div className="sm-heatmap-grid">
               {heatmapIssues.map((iss) => (
-                <div
+                <button
                   key={iss.issue_key}
+                  type="button"
+                  data-testid={`heatmap-card-${iss.issue_key}`}
                   className={heatClass(iss.last_verdict, iss.reopen_count, iss.dead_end_count)}
+                  onClick={() => void handleHeatmapCardClick(iss.issue_key)}
                 >
                   <div className="sm-title-group">
                     <strong>{iss.issue_key}</strong>
-                    <span className="sm-pill sm-pill-brand">
-                      Clock ({iss.clock.J},{iss.clock.C},{iss.clock.A})
+                    <span className="sm-pill sm-pill-neutral">
+                      {getPlainVerdictLabel(iss.last_verdict)}
                     </span>
-                    {iss.last_verdict && (
-                      <span className="sm-pill sm-pill-neutral">{iss.last_verdict}</span>
+                    {!isSandboxPreviewMode && (
+                      <span className="sm-pill sm-pill-brand">Open Ticket →</span>
                     )}
                   </div>
                   <p className="sm-subtitle">{iss.issue_summary || iss.issue_status}</p>
                   <div className="sm-subtitle">
-                    Lock: {iss.lease_holder ? `${iss.lease_holder.client}` : 'Free'} · Do Not Retry:{' '}
-                    {iss.dead_end_count} · Reopens: {iss.reopen_count}
+                    {iss.lease_holder ? `Locked by ${iss.lease_holder.client}` : 'Unlocked'} ·
+                    Dead-ends: {iss.dead_end_count} · Reopens: {iss.reopen_count}
                   </div>
-                </div>
+                </button>
               ))}
             </div>
           )}

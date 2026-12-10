@@ -82,6 +82,7 @@ export function createUiResolver(
 
     await atlassian.assertUserPermission({ issueKey }, ['BROWSE_PROJECTS']);
     const canEdit = await atlassian.hasUserPermission({ issueKey }, ['EDIT_ISSUES']);
+    const canComment = await atlassian.hasUserPermission({ issueKey }, ['ADD_COMMENTS']);
     const pre = await service.preflight(
       { issueKey, role, format, hydrateRemote: true },
       { requireUserAuth: true, readOnly: !canEdit }
@@ -93,8 +94,105 @@ export function createUiResolver(
       collisions: pre.collisions,
       twg_status: pre.twg_status,
       confluence_status: pre.confluence_status ?? null,
-      can_edit: canEdit
+      can_edit: canEdit,
+      can_comment: canComment
     };
+  });
+
+  resolver.define('recordIssueMemoryNote', async (req) => {
+    const issueKey = assertValidIssueKey(
+      String(req.payload?.issueKey ?? req.context?.extension?.issue?.key ?? '')
+    );
+    const kind =
+      req.payload?.kind === 'NEGATIVE_KNOWLEDGE' || req.payload?.kind === 'CONTRACT'
+        ? req.payload.kind
+        : 'DECISION';
+    return service.recordHumanMemoryNote(
+      {
+        issueKey,
+        kind,
+        symbol: String(req.payload?.symbol ?? ''),
+        scope: String(req.payload?.scope ?? issueKey),
+        statement: String(req.payload?.statement ?? ''),
+        failure_reason:
+          typeof req.payload?.failure_reason === 'string' ? req.payload.failure_reason : undefined,
+        supersedes_id:
+          typeof req.payload?.supersedes_id === 'string' ? req.payload.supersedes_id : undefined,
+        explicit_invalidate: req.payload?.explicit_invalidate === true,
+        passport: {
+          client: 'jira-ui',
+          model: 'human-composer',
+          session_id: String(req.context?.accountId ?? 'ui-user')
+        }
+      },
+      { requireUserAuth: true }
+    );
+  });
+
+  resolver.define('submitIssueEvidenceUi', async (req) => {
+    const issueKey = assertValidIssueKey(
+      String(req.payload?.issueKey ?? req.context?.extension?.issue?.key ?? '')
+    );
+    const evidence = Array.isArray(req.payload?.evidence) ? req.payload.evidence : [];
+    return service.submitHumanEvidence(
+      {
+        issueKey,
+        evidence: evidence as Array<{
+          ac_id: string;
+          claim: string;
+          artifact_ref: string;
+          test_command?: string;
+          test_result: 'PASS' | 'FAIL' | 'SKIPPED';
+          confidence?: number;
+        }>,
+        passport: {
+          client: 'jira-ui',
+          model: 'human-composer',
+          session_id: String(req.context?.accountId ?? 'ui-user')
+        }
+      },
+      { requireUserAuth: true }
+    );
+  });
+
+  resolver.define('resolvePolarityConflictUi', async (req) => {
+    const issueKey = assertValidIssueKey(
+      String(req.payload?.issueKey ?? req.context?.extension?.issue?.key ?? '')
+    );
+    const resolutionRaw = String(req.payload?.resolution ?? '');
+    const resolution =
+      resolutionRaw === 'KEEP_NEW' ||
+      resolutionRaw === 'KEEP_EXISTING' ||
+      resolutionRaw === 'INVALIDATE_BOTH'
+        ? resolutionRaw
+        : 'KEEP_EXISTING';
+    return service.resolvePolarityConflict(
+      {
+        issueKey,
+        resolution,
+        new_atom_id: String(req.payload?.new_atom_id ?? ''),
+        existing_atom_id: String(req.payload?.existing_atom_id ?? ''),
+        passport: {
+          client: 'jira-ui',
+          model: 'human-composer',
+          session_id: String(req.context?.accountId ?? 'ui-user')
+        }
+      },
+      { requireUserAuth: true }
+    );
+  });
+
+  resolver.define('postReceiptCommentToJira', async (req) => {
+    const issueKey = assertValidIssueKey(
+      String(req.payload?.issueKey ?? req.context?.extension?.issue?.key ?? '')
+    );
+    return service.postReceiptComment(
+      {
+        issueKey,
+        markdown: typeof req.payload?.markdown === 'string' ? req.payload.markdown : undefined
+      },
+      { requireUserAuth: true }
+    );
   });
 
   resolver.define('runShadowAuditLocal', async (req) => {

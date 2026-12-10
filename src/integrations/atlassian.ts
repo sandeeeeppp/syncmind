@@ -55,10 +55,18 @@ export interface AccessibleJiraProject {
   name: string;
 }
 
+export interface JiraCommentPostResult {
+  posted: boolean;
+  comment_id?: string;
+  comment_url?: string;
+  reason?: string;
+}
+
 export interface AtlassianClient {
   assertUserPermission(target: { issueKey?: string; projectKey?: string }, permissions: string[]): Promise<void>;
   hasUserPermission(target: { issueKey?: string; projectKey?: string }, permissions: string[]): Promise<boolean>;
   listAccessibleProjects?(maxResults?: number): Promise<AccessibleJiraProject[]>;
+  postIssueComment?(issueKey: string, adfDoc: Record<string, unknown>): Promise<JiraCommentPostResult>;
   hydrateIssueGraph(issueKey: string): Promise<JiraHydrationResult>;
   syncConfluenceSpecMetaProperty(
     meta: ConfluenceSpecMeta,
@@ -248,6 +256,41 @@ export class ForgeAtlassianClient implements AtlassianClient {
       if (err instanceof PermissionDeniedError) throw err;
       return [];
     }
+  }
+
+  async postIssueComment(
+    issueKey: string,
+    adfDoc: Record<string, unknown>
+  ): Promise<JiraCommentPostResult> {
+    const validKey = assertValidIssueKey(issueKey);
+    const response = await api.asUser().requestJira(
+      route`/rest/api/3/issue/${validKey}/comment`,
+      {
+        method: 'POST',
+        headers: {
+          Accept: 'application/json',
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({ body: adfDoc })
+      }
+    );
+    if (response.status === 401 || response.status === 403) {
+      throw new PermissionDeniedError(
+        `User lacks Jira ADD_COMMENTS access on ${validKey} (HTTP ${response.status}).`
+      );
+    }
+    if (!response.ok) {
+      return {
+        posted: false,
+        reason: `Jira comment POST returned HTTP ${response.status}`
+      };
+    }
+    const data = (await response.json()) as { id?: string; self?: string };
+    return {
+      posted: true,
+      comment_id: data.id,
+      comment_url: data.self
+    };
   }
 
   async hydrateIssueGraph(issueKey: string): Promise<JiraHydrationResult> {

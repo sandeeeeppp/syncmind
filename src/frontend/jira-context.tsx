@@ -40,6 +40,20 @@ function verdictAppearance(verdict: IssueContextSummary['verdict']) {
   return 'default';
 }
 
+function verdictPlainLabel(verdict: IssueContextSummary['verdict']): string {
+  if (verdict === 'PASS') return 'Verified';
+  if (verdict === 'BLOCKED') return 'Action Needed';
+  if (verdict === 'DRIFT') return 'Spec Changed';
+  return 'Not Checked Yet';
+}
+
+function specSyncPlainStatus(verdict: IssueContextSummary['verdict']): string {
+  if (verdict === 'PASS') return 'Up to date';
+  if (verdict === 'DRIFT') return 'Update detected';
+  if (verdict === 'BLOCKED') return 'Checks failing';
+  return 'Ready for audit';
+}
+
 const JiraIssueContextApp = () => {
   const context = useProductContext();
   const issueKey = (context?.extension as { issue?: { key?: string } } | undefined)?.issue?.key;
@@ -133,15 +147,17 @@ const JiraIssueContextApp = () => {
   return (
     <Stack space="space.100">
       <Inline space="space.100" spread="space-between" alignBlock="center" shouldWrap>
-        <Lozenge appearance={verdictAppearance(data.verdict)}>{data.verdict}</Lozenge>
+        <Lozenge appearance={verdictAppearance(data.verdict)}>
+          {verdictPlainLabel(data.verdict)}
+        </Lozenge>
         <Text>
-          <Strong>Drift Clock:</Strong> {data.clock_label}
+          <Strong>Spec Sync:</Strong> {specSyncPlainStatus(data.verdict)}
         </Text>
       </Inline>
 
       <Inline space="space.100" alignBlock="center" shouldWrap>
         <Badge appearance={data.dead_end_count > 0 ? 'important' : 'default'}>
-          {data.dead_end_count} Do Not Retry
+          {data.dead_end_count} Dead-End{data.dead_end_count === 1 ? '' : 's'}
         </Badge>
         {(data.collision_count ?? 0) > 0 && (
           <Badge appearance="removed">{data.collision_count} Sibling Conflicts</Badge>
@@ -153,7 +169,7 @@ const JiraIssueContextApp = () => {
 
       <Stack space="space.050">
         <Text>
-          <Strong>Shadow Audit Proof:</Strong> {data.coverage_score}% AC verified
+          <Strong>Acceptance Criteria Proof:</Strong> {data.coverage_score}% verified
         </Text>
         <ProgressBar
           ariaLabel="Acceptance Criteria Coverage"
@@ -196,6 +212,9 @@ const JiraIssueContextApp = () => {
 
       {showDetails && (
         <Stack space="space.075">
+          <Text>
+            <Strong>Vector Clock:</Strong> {data.clock_label}
+          </Text>
           <Text>
             <Strong>Context:</Strong> {data.estimated_tokens}/{data.token_budget} tok
             {data.raw_estimated_tokens

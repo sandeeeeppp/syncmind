@@ -525,3 +525,123 @@ body {
 .sm-details[open] summary {
   margin-bottom: 10px;
 }
+
+.sm-banner-pass {
+  background: var(--sm-pass-bg);
+  color: var(--sm-pass);
+  border: 1px solid var(--sm-pass);
+}
+
+.sm-ide-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(195px, 1fr));
+  gap: 8px;
+}
+
+.sm-ide-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  text-align: left;
+  text-decoration: none;
+  padding: 9px 11px;
+  gap: 2px;
+}
+
+.sm-ide-btn-active {
+  border-color: var(--sm-brand);
+  background: var(--sm-brand-bg);
+}
+
+.sm-heat-btn {
+  display: block;
+  width: 100%;
+  text-align: left;
+  cursor: pointer;
+  color: var(--sm-text);
+  font: inherit;
+  transition: transform 0.12s ease, border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.sm-heat-btn:hover {
+  border-color: var(--sm-brand);
+  transform: translateY(-1px);
+}
+
+.sm-heat-btn:focus-visible {
+  outline: 2px solid var(--sm-brand);
+  outline-offset: 2px;
+}
+
+.sm-composer-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px solid var(--sm-border);
+}
+
+.sm-form-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: 8px;
+}
+
+.sm-field,
+.sm-textarea {
+  width: 100%;
+  border: 1px solid var(--sm-border);
+  border-radius: 6px;
+  padding: 6px 9px;
+  font-size: 12px;
+  font-family: inherit;
+  background: var(--sm-surface-raised);
+  color: var(--sm-text);
+}
+
+.sm-textarea {
+  resize: vertical;
+  min-height: 54px;
+}
+
+.sm-timeline-strip {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+  overflow-x: auto;
+  padding: 4px 2px 6px 2px;
+}
+
+.sm-timeline-node {
+  min-width: 210px;
+  max-width: 260px;
+  flex: 0 0 auto;
+  background: var(--sm-surface);
+  border: 1px solid var(--sm-border);
+  border-radius: 8px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.sm-timeline-node-active {
+  border-color: var(--sm-pass);
+  background: var(--sm-pass-bg);
+}
+
+.sm-timeline-summary {
+  font-size: 12px;
+  color: var(--sm-text);
+  overflow-wrap: anywhere;
+}
+
+.sm-timeline-arrow {
+  display: flex;
+  align-items: center;
+  color: var(--sm-muted);
+  font-size: 16px;
+  font-weight: 700;
+  flex: 0 0 auto;
+}

@@ -12,6 +12,7 @@ import {
   mergeClocks,
   reconcileMemoryBatch,
   redactDeep,
+  redactString,
   sanitizePassport,
   validateCooperativeLease,
   type AgentPassport,
@@ -100,6 +101,147 @@ export interface FlagDriftInput {
   reason: string;
   severity?: 'LOW' | 'MEDIUM' | 'HIGH';
   passport?: Partial<AgentPassport>;
+}
+
+export interface RecordHumanMemoryNoteInput {
+  issueKey: string;
+  kind: 'NEGATIVE_KNOWLEDGE' | 'DECISION' | 'CONTRACT';
+  symbol: string;
+  scope: string;
+  statement: string;
+  failure_reason?: string;
+  supersedes_id?: string;
+  explicit_invalidate?: boolean;
+  passport?: Partial<AgentPassport>;
+}
+
+export interface SubmitHumanEvidenceInput {
+  issueKey: string;
+  evidence: Array<{
+    ac_id: string;
+    claim: string;
+    artifact_ref: string;
+    test_command?: string;
+    test_result: 'PASS' | 'FAIL' | 'SKIPPED';
+    confidence?: number;
+  }>;
+  passport?: Partial<AgentPassport>;
+}
+
+export interface ResolvePolarityConflictInput {
+  issueKey: string;
+  resolution: 'KEEP_NEW' | 'KEEP_EXISTING' | 'INVALIDATE_BOTH';
+  new_atom_id: string;
+  existing_atom_id: string;
+  passport?: Partial<AgentPassport>;
+}
+
+export interface PostReceiptCommentInput {
+  issueKey: string;
+  markdown?: string;
+}
+
+export function buildConfidenceReceiptAdf(
+  issueKey: string,
+  state: IssueMemoryState,
+  receipt: ConfidenceReceipt,
+  customMarkdown?: string
+): { adf: Record<string, unknown>; redactionCount: number; redactedTypes: string[] } {
+  const types = new Set<string>();
+  let redactionCount = 0;
+
+  const scrub = (text: string): string => {
+    const res = redactString(text);
+    redactionCount += res.redactionCount;
+    for (const t of res.redactedTypes) types.add(t);
+    return res.value;
+  };
+
+  const titleText = scrub(
+    `SyncMind Confidence Receipt · ${issueKey} (${receipt.verdict} — ${receipt.coverage_score}%)`
+  );
+  const summaryText = scrub(receipt.summary);
+  const clockMeta = `Vector Clock: (J:${receipt.clock_at_audit.J}, C:${receipt.clock_at_audit.C}, A:${receipt.clock_at_audit.A}) · Auditor: ${receipt.auditor.client}/${receipt.auditor.model}`;
+
+  const content: Array<Record<string, unknown>> = [
+    {
+      type: 'heading',
+      attrs: { level: 3 },
+      content: [{ type: 'text', text: titleText }]
+    },
+    {
+      type: 'paragraph',
+      content: [{ type: 'text', text: summaryText }]
+    },
+    {
+      type: 'paragraph',
+      content: [{ type: 'text', text: scrub(clockMeta), marks: [{ type: 'code' }] }]
+    }
+  ];
+
+  if (receipt.ac_matrix.length > 0) {
+    content.push({
+      type: 'bulletList',
+      content: receipt.ac_matrix.map((row) => ({
+        type: 'listItem',
+        content: [
+          {
+            type: 'paragraph',
+            content: [
+              {
+                type: 'text',
+                text: scrub(`${row.ac_id} [${row.status} · ${Math.round(row.confidence * 100)}%]: `),
+                marks: [{ type: 'strong' }]
+              },
+              {
+                type: 'text',
+                text: scrub(
+                  `${row.requirement}${row.evidence_refs.length ? ` (Evidence: ${row.evidence_refs.join(', ')})` : ''}`
+                )
+              }
+            ]
+          }
+        ]
+      }))
+    });
+  }
+
+  const deadEnds = state.atoms.filter((a) => a.status === 'DO_NOT_RETRY');
+  if (deadEnds.length > 0) {
+    content.push({
+      type: 'paragraph',
+      content: [
+        {
+          type: 'text',
+          text: `Known Dead-Ends to Avoid (${deadEnds.length}): `,
+          marks: [{ type: 'strong' }]
+        },
+        {
+          type: 'text',
+          text: scrub(deadEnds.map((d) => `${d.symbol}: ${d.failure_reason ?? d.statement}`).join(' | '))
+        }
+      ]
+    });
+  }
+
+  if (customMarkdown && customMarkdown.trim()) {
+    const scrubbedMd = scrub(customMarkdown.trim());
+    content.push({
+      type: 'codeBlock',
+      attrs: { language: 'markdown' },
+      content: [{ type: 'text', text: scrubbedMd }]
+    });
+  }
+
+  return {
+    adf: {
+      type: 'doc',
+      version: 1,
+      content
+    },
+    redactionCount,
+    redactedTypes: Array.from(types)
+  };
 }
 
 export class SyncMindService {
@@ -984,6 +1126,472 @@ export class SyncMindService {
       issue_key: issueKey,
       status: 'DRIFT_FLAGGED' as const,
       flag
+    };
+  }
+
+  /**
+   * Dedicated Human-UI service path for Moment 1 inline composer (+ Dead-End / + Decision).
+   * Intentionally bypasses validateCooperativeLease (since UI masks lease tokens) while bumping clock A,
+   * recording a jira-ui passport, scrubbing secrets, and preserving full DO_NOT_RETRY & polarity checks.
+   */
+  async recordHumanMemoryNote(
+    input: RecordHumanMemoryNoteInput,
+    options: { requireUserAuth?: boolean } = {}
+  ) {
+    const issueKey = assertValidIssueKey(input.issueKey);
+    if (options.requireUserAuth) {
+      await this.atlassian.assertUserPermission({ issueKey }, ['BROWSE_PROJECTS', 'EDIT_ISSUES']);
+    }
+
+    const kind =
+      input.kind === 'NEGATIVE_KNOWLEDGE' || input.kind === 'CONTRACT' ? input.kind : 'DECISION';
+    const symbol = String(input.symbol ?? '').trim();
+    const scope = String(input.scope ?? '').trim() || issueKey;
+    const statement = String(input.statement ?? '').trim();
+    if (!symbol || !statement) {
+      throw new Error('Both symbol and statement are required to record a working-memory note.');
+    }
+
+    const passport = sanitizePassport(
+      input.passport ?? { client: 'jira-ui', model: 'human-composer', session_id: 'ui-user' }
+    );
+    const nowIso = new Date().toISOString();
+
+    type NoteResult = {
+      status: 'RECORDED' | 'CONFLICT';
+      clock: VectorClock;
+      reconciliations: ReturnType<typeof reconcileMemoryBatch>['events'];
+      redaction_count: number;
+      redacted_types: string[];
+      conflicts: Array<{ atom_id: string; target_id?: string; reason: string }>;
+    };
+
+    const { state: saved, result } = await this.repo.updateIssueState<NoteResult>(
+      issueKey,
+      (state) => {
+        const nextClock = bumpClock(state.clock, 'A');
+        const atomInput: IncomingAtomInput = {
+          kind,
+          symbol,
+          scope,
+          statement,
+          tier: 'CORE',
+          ...(input.failure_reason ? { failure_reason: String(input.failure_reason).trim() } : {}),
+          ...(input.supersedes_id ? { supersedes_id: String(input.supersedes_id).trim() } : {}),
+          ...(input.explicit_invalidate === true ? { explicit_invalidate: true } : {})
+        };
+
+        const reconciled = reconcileMemoryBatch(
+          state.atoms,
+          [atomInput],
+          passport,
+          nextClock,
+          nowIso,
+          issueKey
+        );
+
+        const conflictEvents = reconciled.events.filter((e) => e.op === 'CONFLICT');
+        const conflictFlags = conflictEvents.map((ce, idx) => ({
+          id: `drift_${issueKey}_conflict_a${nextClock.A}_${idx}`,
+          reason: `Polarity conflict on ${ce.normalized_key}: ${ce.reason}`,
+          severity: 'HIGH' as const,
+          flagged_by: passport,
+          clock: nextClock,
+          created_at: nowIso
+        }));
+
+        const resolvedKeys = new Set(
+          reconciled.events
+            .filter((e) => e.op === 'UPDATE' || e.op === 'INVALIDATE')
+            .map((e) => e.normalized_key)
+        );
+        const stillConflictedKeys = new Set(
+          reconciled.atoms
+            .filter(
+              (a) =>
+                (a.status === 'ACTIVE' || a.status === 'DO_NOT_RETRY') &&
+                Boolean(a.conflicts_with_id) &&
+                reconciled.atoms.some(
+                  (b) =>
+                    b.id === a.conflicts_with_id &&
+                    (b.status === 'ACTIVE' || b.status === 'DO_NOT_RETRY')
+                )
+            )
+            .map((a) => a.normalized_key)
+        );
+        for (const ce of conflictEvents) {
+          stillConflictedKeys.add(ce.normalized_key);
+        }
+
+        const updatedDriftFlags = state.drift_flags.map((f) => {
+          if (f.resolved || !f.id.includes('_conflict_')) return f;
+          const matchingKey = Array.from(resolvedKeys).find(
+            (nk) => !stillConflictedKeys.has(nk) && f.reason.startsWith(`Polarity conflict on ${nk}:`)
+          );
+          return matchingKey ? { ...f, resolved: true, resolved_at: nowIso } : f;
+        });
+
+        const nextState: IssueMemoryState = {
+          ...state,
+          clock: nextClock,
+          atoms: reconciled.atoms,
+          drift_flags: [...updatedDriftFlags, ...conflictFlags],
+          redaction_stats: {
+            total_redactions: state.redaction_stats.total_redactions + reconciled.redactionCount,
+            last_redacted_types: Array.from(
+              new Set([
+                ...state.redaction_stats.last_redacted_types,
+                ...reconciled.redactedTypes
+              ])
+            )
+          },
+          updated_at: nowIso
+        };
+
+        return {
+          commit: true,
+          nextState,
+          result: {
+            status: conflictEvents.length > 0 ? 'CONFLICT' : 'RECORDED',
+            clock: nextClock,
+            reconciliations: reconciled.events,
+            redaction_count: reconciled.redactionCount,
+            redacted_types: reconciled.redactedTypes,
+            conflicts: conflictEvents.map((e) => ({
+              atom_id: e.atom_id,
+              target_id: e.target_id,
+              reason: e.reason
+            }))
+          }
+        };
+      }
+    );
+
+    const safeState: IssueMemoryState = { ...saved, lease: maskLeaseToken(saved.lease) };
+    return {
+      issue_key: issueKey,
+      ...result,
+      state: safeState
+    };
+  }
+
+  /**
+   * Dedicated Human-UI service path for Moment 1 inline composer (+ Evidence).
+   * Scrubs secrets, merges AC evidence, bumps clock A, and recomputes Confidence Receipt.
+   */
+  async submitHumanEvidence(
+    input: SubmitHumanEvidenceInput,
+    options: { requireUserAuth?: boolean } = {}
+  ) {
+    const issueKey = assertValidIssueKey(input.issueKey);
+    if (options.requireUserAuth) {
+      await this.atlassian.assertUserPermission({ issueKey }, ['BROWSE_PROJECTS', 'EDIT_ISSUES']);
+    }
+
+    const passport = sanitizePassport(
+      input.passport ?? { client: 'jira-ui', model: 'human-composer', session_id: 'ui-user' }
+    );
+    const nowIso = new Date().toISOString();
+
+    const rawList = Array.isArray(input.evidence) ? input.evidence : [];
+    const validInput = rawList.filter((ev) => ev && typeof ev === 'object' && String(ev.ac_id ?? '').trim());
+    if (validInput.length === 0) {
+      throw new Error('At least one valid evidence item with an ac_id is required.');
+    }
+
+    type HumanEvidenceResult = {
+      clock: VectorClock;
+      confidence_receipt: ConfidenceReceipt;
+      redaction_count: number;
+    };
+
+    const { state: saved, result } = await this.repo.updateIssueState<HumanEvidenceResult>(
+      issueKey,
+      (state) => {
+        const cleanedEvidence = redactDeep(
+          validInput.map((ev) => {
+            const testResult: 'PASS' | 'FAIL' | 'SKIPPED' =
+              ev.test_result === 'FAIL' || ev.test_result === 'SKIPPED' ? ev.test_result : 'PASS';
+            const defaultConf = testResult === 'PASS' ? 0.95 : testResult === 'SKIPPED' ? 0.5 : 0.2;
+            const parsedConf =
+              typeof ev.confidence === 'number' && Number.isFinite(ev.confidence)
+                ? Math.max(0, Math.min(1, ev.confidence))
+                : defaultConf;
+            return {
+              ac_id: String(ev.ac_id).trim().toUpperCase(),
+              claim: String(ev.claim ?? '').trim() || 'Verified from Jira Issue Panel',
+              artifact_ref: String(ev.artifact_ref ?? '').trim() || 'jira-ui-verification',
+              ...(ev.test_command ? { test_command: String(ev.test_command).trim() } : {}),
+              test_result: testResult,
+              confidence: parsedConf,
+              submitted_at: nowIso,
+              passport
+            } satisfies EvidenceItem;
+          })
+        );
+
+        const mergedMap = new Map<string, EvidenceItem>();
+        for (const oldEv of state.evidence) {
+          mergedMap.set(`${oldEv.ac_id.toUpperCase()}::${oldEv.artifact_ref}`, oldEv);
+        }
+        for (const newEv of cleanedEvidence.value) {
+          mergedMap.set(`${newEv.ac_id.toUpperCase()}::${newEv.artifact_ref}`, newEv);
+        }
+
+        const nextClock = bumpClock(state.clock, 'A');
+        const draftState: IssueMemoryState = {
+          ...state,
+          clock: nextClock,
+          evidence: Array.from(mergedMap.values()),
+          redaction_stats: {
+            total_redactions: state.redaction_stats.total_redactions + cleanedEvidence.redactionCount,
+            last_redacted_types: Array.from(
+              new Set([
+                ...state.redaction_stats.last_redacted_types,
+                ...cleanedEvidence.redactedTypes
+              ])
+            )
+          },
+          updated_at: nowIso
+        };
+
+        const receipt = evaluateConfidenceReceipt(draftState, {
+          observedClock: state.clock,
+          auditor: passport,
+          nowIso
+        });
+        draftState.last_receipt = receipt;
+
+        return {
+          commit: true,
+          nextState: draftState,
+          result: {
+            clock: nextClock,
+            confidence_receipt: receipt,
+            redaction_count: cleanedEvidence.redactionCount
+          }
+        };
+      }
+    );
+
+    await this.mirrorConfluenceAdrLinks(saved, options.requireUserAuth ? 'user' : 'app');
+
+    return {
+      issue_key: issueKey,
+      status: 'EVIDENCE_RECORDED' as const,
+      clock: result.clock,
+      confidence_receipt: result.confidence_receipt,
+      redaction_count: result.redaction_count,
+      state: { ...saved, lease: maskLeaseToken(saved.lease) }
+    };
+  }
+
+  /**
+   * Atom-ID-scoped polarity conflict resolver.
+   * Enforces the DO_NOT_RETRY immutability invariant: a DO_NOT_RETRY guardrail cannot be
+   * superseded or invalidated by a non-NEGATIVE_KNOWLEDGE directive.
+   */
+  async resolvePolarityConflict(
+    input: ResolvePolarityConflictInput,
+    options: { requireUserAuth?: boolean } = {}
+  ) {
+    const issueKey = assertValidIssueKey(input.issueKey);
+    if (options.requireUserAuth) {
+      await this.atlassian.assertUserPermission({ issueKey }, ['BROWSE_PROJECTS', 'EDIT_ISSUES']);
+    }
+
+    const newAtomId = String(input.new_atom_id ?? '').trim();
+    const existingAtomId = String(input.existing_atom_id ?? '').trim();
+    const resolution = input.resolution;
+    const nowIso = new Date().toISOString();
+
+    type ConflictResolveResult = {
+      resolved: boolean;
+      rejected_reason?: string;
+      clock: VectorClock;
+    };
+
+    const { state: saved, result } = await this.repo.updateIssueState<ConflictResolveResult>(
+      issueKey,
+      (state) => {
+        const newAtom = state.atoms.find((a) => a.id === newAtomId);
+        const existingAtom = state.atoms.find((a) => a.id === existingAtomId);
+
+        if (!newAtom || !existingAtom) {
+          return {
+            commit: false,
+            result: {
+              resolved: false,
+              rejected_reason: 'One or both conflicting atoms could not be found in issue state.',
+              clock: state.clock
+            }
+          };
+        }
+
+        if (
+          resolution === 'KEEP_NEW' &&
+          existingAtom.status === 'DO_NOT_RETRY' &&
+          newAtom.kind !== 'NEGATIVE_KNOWLEDGE'
+        ) {
+          return {
+            commit: false,
+            result: {
+              resolved: false,
+              rejected_reason:
+                'DO_NOT_RETRY guardrail cannot be superseded by non-NEGATIVE_KNOWLEDGE',
+              clock: state.clock
+            }
+          };
+        }
+
+        if (
+          resolution === 'INVALIDATE_BOTH' &&
+          ((existingAtom.status === 'DO_NOT_RETRY' && newAtom.kind !== 'NEGATIVE_KNOWLEDGE') ||
+            (newAtom.status === 'DO_NOT_RETRY' && existingAtom.kind !== 'NEGATIVE_KNOWLEDGE'))
+        ) {
+          return {
+            commit: false,
+            result: {
+              resolved: false,
+              rejected_reason:
+                'DO_NOT_RETRY guardrail cannot be invalidated by non-NEGATIVE_KNOWLEDGE conflict resolution',
+              clock: state.clock
+            }
+          };
+        }
+
+        const nextClock = bumpClock(state.clock, 'A');
+        const nextAtoms = state.atoms.map((atom) => {
+          if (resolution === 'KEEP_EXISTING') {
+            if (atom.id === newAtomId) {
+              return {
+                ...atom,
+                status: 'SUPERSEDED' as const,
+                invalid_at: nowIso,
+                conflicts_with_id: undefined
+              };
+            }
+            if (atom.id === existingAtomId && atom.conflicts_with_id === newAtomId) {
+              return { ...atom, conflicts_with_id: undefined };
+            }
+          } else if (resolution === 'KEEP_NEW') {
+            if (atom.id === existingAtomId) {
+              return {
+                ...atom,
+                status: 'SUPERSEDED' as const,
+                invalid_at: nowIso,
+                conflicts_with_id: undefined
+              };
+            }
+            if (atom.id === newAtomId && atom.conflicts_with_id === existingAtomId) {
+              return { ...atom, conflicts_with_id: undefined };
+            }
+          } else if (resolution === 'INVALIDATE_BOTH') {
+            if (atom.id === newAtomId || atom.id === existingAtomId) {
+              return {
+                ...atom,
+                status: 'INVALIDATED' as const,
+                invalid_at: nowIso,
+                conflicts_with_id: undefined
+              };
+            }
+          }
+          return atom;
+        });
+
+        const affectedKeys = new Set([existingAtom.normalized_key, newAtom.normalized_key]);
+        const stillConflictedKeys = new Set(
+          nextAtoms
+            .filter(
+              (a) =>
+                (a.status === 'ACTIVE' || a.status === 'DO_NOT_RETRY') &&
+                Boolean(a.conflicts_with_id) &&
+                nextAtoms.some(
+                  (b) =>
+                    b.id === a.conflicts_with_id &&
+                    (b.status === 'ACTIVE' || b.status === 'DO_NOT_RETRY')
+                )
+            )
+            .map((a) => a.normalized_key)
+        );
+
+        const nextDriftFlags = state.drift_flags.map((f) => {
+          if (f.resolved || !f.id.includes('_conflict_')) return f;
+          const matchingKey = Array.from(affectedKeys).find(
+            (nk) => !stillConflictedKeys.has(nk) && f.reason.startsWith(`Polarity conflict on ${nk}:`)
+          );
+          return matchingKey ? { ...f, resolved: true, resolved_at: nowIso } : f;
+        });
+
+        return {
+          commit: true,
+          nextState: {
+            ...state,
+            clock: nextClock,
+            atoms: nextAtoms,
+            drift_flags: nextDriftFlags,
+            updated_at: nowIso
+          },
+          result: {
+            resolved: true,
+            clock: nextClock
+          }
+        };
+      }
+    );
+
+    return {
+      issue_key: issueKey,
+      resolved: result.resolved,
+      ...(result.rejected_reason ? { rejected_reason: result.rejected_reason } : {}),
+      clock: result.clock,
+      state: { ...saved, lease: maskLeaseToken(saved.lease) }
+    };
+  }
+
+  /**
+   * Posts a redacted Jira Cloud REST v3 Atlassian Document Format (ADF) Confidence Receipt comment
+   * using api.asUser(), gated on BROWSE_PROJECTS + ADD_COMMENTS.
+   */
+  async postReceiptComment(
+    input: PostReceiptCommentInput,
+    options: { requireUserAuth?: boolean } = {}
+  ) {
+    const issueKey = assertValidIssueKey(input.issueKey);
+    if (options.requireUserAuth) {
+      await this.atlassian.assertUserPermission({ issueKey }, ['BROWSE_PROJECTS', 'ADD_COMMENTS']);
+    }
+
+    const state = await this.repo.getOrCreateIssueState(issueKey);
+    const receipt =
+      state.last_receipt ??
+      evaluateConfidenceReceipt(state, {
+        observedClock: state.clock,
+        auditor: { client: 'jira-ui', model: 'human-composer', session_id: 'receipt-comment' }
+      });
+
+    const { adf, redactionCount } = buildConfidenceReceiptAdf(
+      issueKey,
+      state,
+      receipt,
+      input.markdown
+    );
+
+    if (!this.atlassian.postIssueComment) {
+      return {
+        issue_key: issueKey,
+        posted: false,
+        redaction_count: redactionCount
+      };
+    }
+
+    const postRes = await this.atlassian.postIssueComment(issueKey, adf);
+    return {
+      issue_key: issueKey,
+      posted: postRes.posted,
+      ...(postRes.comment_id ? { comment_id: postRes.comment_id } : {}),
+      ...(postRes.comment_url ? { comment_url: postRes.comment_url } : {}),
+      redaction_count: redactionCount
     };
   }
 

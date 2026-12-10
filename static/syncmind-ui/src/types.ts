@@ -29,11 +29,14 @@ export interface MemoryAtom {
   kind: string;
   symbol: string;
   scope: string;
+  normalized_key?: string;
   statement: string;
   status: string;
   tier: string;
   passport: AgentPassport;
   clock: VectorClock;
+  invalid_at?: string | null;
+  conflicts_with_id?: string;
   failure_reason?: string;
   failure_count?: number;
 }
