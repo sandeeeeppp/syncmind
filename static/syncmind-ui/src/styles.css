@@ -401,21 +401,22 @@ body {
 /* ── Unified Hero & Metric Ribbons (No Card Wall) ─────────────────────── */
 .sm-hero-strip {
   display: grid;
-  grid-template-columns: minmax(220px, 1.05fr) minmax(260px, 1.5fr) minmax(220px, 1fr);
+  grid-template-columns: minmax(185px, 1.05fr) minmax(215px, 1.45fr) minmax(185px, 1fr);
   background: var(--sm-surface-raised);
   border: 1px solid var(--sm-border);
   border-radius: var(--sm-radius);
   box-shadow: var(--sm-shadow-raised);
-  margin-bottom: 12px;
+  margin-bottom: 10px;
   overflow: hidden;
 }
 
 .sm-hero-cell {
-  padding: 12px 14px;
+  padding: 10px 12px;
   display: flex;
   flex-direction: column;
   justify-content: center;
-  gap: 6px;
+  gap: 5px;
+  min-width: 0;
 }
 
 .sm-hero-cell + .sm-hero-cell {
@@ -493,10 +494,10 @@ body {
 /* ── Structured Workspace Grids & Surfaces ────────────────────────────── */
 .sm-workspace-grid {
   display: grid;
-  grid-template-columns: minmax(0, 1.45fr) minmax(300px, 1fr);
-  gap: 12px;
+  grid-template-columns: minmax(0, 1.35fr) minmax(245px, 1fr);
+  gap: 10px;
   align-items: start;
-  margin-bottom: 12px;
+  margin-bottom: 10px;
 }
 
 .sm-col-stack {
@@ -1149,8 +1150,8 @@ body {
   font-size: 12px;
 }
 
-/* ── Responsive Breakpoints (Narrow Jira Panels & 1440x900) ───────────── */
-@media (max-width: 960px) {
+/* ── Responsive Breakpoints (Preserve 2-3 cols in Jira 732px Issue Panel) */
+@media (max-width: 620px) {
   .sm-hero-strip,
   .sm-workspace-grid {
     grid-template-columns: 1fr;
@@ -1160,7 +1161,9 @@ body {
     border-left: none;
     border-top: 1px solid var(--sm-border);
   }
+}
 
+@media (max-width: 780px) {
   .sm-kpi-ribbon,
   .sm-epoch-bar,
   .sm-stepper {

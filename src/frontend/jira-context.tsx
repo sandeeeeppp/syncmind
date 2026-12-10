@@ -156,11 +156,21 @@ const JiraIssueContextApp = () => {
       </Inline>
 
       <Inline space="space.100" alignBlock="center" shouldWrap>
-        <Badge appearance={data.dead_end_count > 0 ? 'important' : 'default'}>
-          {data.dead_end_count} Dead-End{data.dead_end_count === 1 ? '' : 's'}
-        </Badge>
+        <Inline space="space.050" alignBlock="center">
+          <Text>
+            <Strong>Dead-Ends:</Strong>
+          </Text>
+          <Badge appearance={data.dead_end_count > 0 ? 'important' : 'default'}>
+            {data.dead_end_count}
+          </Badge>
+        </Inline>
         {(data.collision_count ?? 0) > 0 && (
-          <Badge appearance="removed">{data.collision_count} Sibling Conflicts</Badge>
+          <Inline space="space.050" alignBlock="center">
+            <Text>
+              <Strong>Conflicts:</Strong>
+            </Text>
+            <Badge appearance="removed">{data.collision_count}</Badge>
+          </Inline>
         )}
         <Text>
           <Strong>Lock:</Strong> {data.lease_holder}
