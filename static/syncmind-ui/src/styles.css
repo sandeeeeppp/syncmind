@@ -2207,6 +2207,251 @@ button.sm-stepper-step:focus-visible {
   gap: 14px;
 }
 
+/* ── Newcomer Welcome Strip (Per-User, Low-Noise) ─────────────────────── */
+.sm-welcome-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 9px 14px;
+  border-radius: var(--sm-radius);
+  background: var(--sm-surface-raised);
+  border: 1px solid var(--sm-border);
+  border-left: 3px solid var(--sm-brand);
+  box-shadow: var(--sm-shadow-raised);
+  margin-bottom: 12px;
+}
+
+.sm-welcome-strip-text {
+  font-size: 13px;
+  color: var(--sm-text);
+  line-height: 1.45;
+  min-width: 0;
+  flex: 1 1 260px;
+}
+
+.sm-welcome-strip-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  isolation: isolate;
+}
+
+/* ── Unified Onboarding Drawer Mode Bar & Safe Tour Layout ────────────── */
+.sm-drawer-mode-bar {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+  padding: 4px;
+  border-radius: var(--sm-radius);
+  background: var(--sm-surface);
+  border: 1px solid var(--sm-border);
+  margin-bottom: 16px;
+}
+
+.sm-drawer-mode-btn {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 8px 10px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--sm-muted);
+  font-family: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.3;
+  cursor: pointer;
+  min-width: 0;
+  transition:
+    background-color 140ms ease,
+    color 140ms ease,
+    border-color 140ms ease,
+    box-shadow 140ms ease;
+}
+
+.sm-drawer-mode-btn:hover:not(:disabled) {
+  background: var(--sm-surface-2);
+  color: var(--sm-text);
+}
+
+.sm-drawer-mode-btn:focus-visible {
+  outline: 2px solid var(--sm-brand);
+  outline-offset: 2px;
+  position: relative;
+  z-index: 1;
+}
+
+.sm-drawer-mode-btn:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+.sm-drawer-mode-btn-active {
+  background: var(--sm-surface-raised);
+  color: var(--sm-text);
+  font-weight: 600;
+  border-color: var(--sm-border);
+  box-shadow: var(--sm-shadow-raised);
+}
+
+.sm-drawer-mode-btn-active:hover:not(:disabled) {
+  background: var(--sm-surface-raised);
+  color: var(--sm-text);
+  border-color: var(--sm-border-bold);
+}
+
+.sm-sandbox-safety-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.3;
+  background: var(--sm-pass-bg);
+  color: var(--sm-pass);
+  border: 1px solid var(--sm-pass-border);
+  white-space: nowrap;
+}
+
+.sm-drawer-tour-steps {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 14px;
+  isolation: isolate;
+}
+
+.sm-drawer-tour-step {
+  appearance: none;
+  position: relative;
+  text-align: left;
+  padding: 9px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--sm-border);
+  background: var(--sm-surface);
+  color: var(--sm-muted);
+  font-family: inherit;
+  font-size: 12px;
+  line-height: 1.35;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+  transform-origin: center;
+  transition:
+    transform 140ms cubic-bezier(0.2, 0, 0, 1),
+    border-color 140ms ease,
+    background-color 140ms ease,
+    color 140ms ease,
+    box-shadow 140ms ease;
+}
+
+.sm-drawer-tour-step:hover:not(:disabled) {
+  border-color: var(--sm-border-bold);
+  background: var(--sm-surface-hovered);
+  color: var(--sm-text);
+  transform: translateY(-2px) scale(1.012);
+  z-index: 3;
+  box-shadow: var(--sm-shadow-overlay);
+}
+
+.sm-drawer-tour-step:active:not(:disabled) {
+  transform: scale(0.985);
+}
+
+.sm-drawer-tour-step:focus-visible {
+  outline: 2px solid var(--sm-brand);
+  outline-offset: 2px;
+  z-index: 3;
+}
+
+.sm-drawer-tour-step:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+.sm-drawer-tour-step-active {
+  background: var(--sm-brand-bg);
+  border-color: var(--sm-brand);
+  color: var(--sm-text);
+  box-shadow: var(--sm-shadow-raised);
+}
+
+.sm-drawer-tour-step-active:hover:not(:disabled) {
+  background: var(--sm-brand-bg);
+  border-color: var(--sm-brand);
+  color: var(--sm-text);
+  box-shadow: var(--sm-shadow-overlay);
+}
+
+.sm-drawer-tour-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding-top: 12px;
+  margin-top: 14px;
+  border-top: 1px solid var(--sm-border);
+  isolation: isolate;
+}
+
+.sm-drawer-admin-tools {
+  margin-top: 14px;
+  padding: 10px 14px;
+  border-radius: var(--sm-radius);
+  background: var(--sm-surface);
+  border: 1px solid var(--sm-border);
+  font-size: 12.5px;
+  color: var(--sm-text);
+}
+
+.sm-drawer-admin-tools summary {
+  cursor: pointer;
+  font-weight: 500;
+  font-size: 12.5px;
+  color: var(--sm-muted);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  list-style: none;
+  transition: color 140ms ease;
+}
+
+.sm-drawer-admin-tools summary::-webkit-details-marker {
+  display: none;
+}
+
+.sm-drawer-admin-tools summary:hover {
+  color: var(--sm-text);
+}
+
+.sm-drawer-admin-tools summary:focus-visible {
+  outline: 2px solid var(--sm-brand);
+  outline-offset: 2px;
+  border-radius: var(--sm-radius-sm);
+}
+
+.sm-drawer-admin-tools[open] summary {
+  color: var(--sm-text);
+}
+
+.sm-drawer-admin-tools[open] > summary + * {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--sm-border);
+}
+
 .sm-zone-header {
   display: flex;
   align-items: center;
@@ -2542,6 +2787,8 @@ button.sm-stepper-step:focus-visible {
   .sm-epoch-btn:active:not(:disabled),
   .sm-ide-btn:hover:not(:disabled),
   .sm-ide-btn:active:not(:disabled),
+  .sm-drawer-tour-step:hover:not(:disabled),
+  .sm-drawer-tour-step:active:not(:disabled),
   .sm-demo-step-card:hover,
   .sm-back-to-top:hover,
   .sm-back-to-top:active {
@@ -2637,6 +2884,17 @@ button.sm-stepper-step:focus-visible {
 
   .sm-drawer-panel .sm-stepper {
     grid-template-columns: 1fr;
+  }
+}
+
+@media (max-width: 640px) {
+  .sm-drawer-tour-steps {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .sm-drawer-mode-btn {
+    padding: 7px 8px;
+    font-size: 12.5px;
   }
 }
 

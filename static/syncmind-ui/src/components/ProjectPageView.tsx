@@ -15,6 +15,7 @@ import {
   ExternalLink,
   FileCode2,
   GitBranch,
+  HelpCircle,
   Info,
   LayoutGrid,
   Loader2,
@@ -65,6 +66,7 @@ import {
 } from './UiPrimitives';
 
 const MCP_ENDPOINT = 'https://mcp.atlassian.com/forge/e92f7179-53ac-43b6-b9e4-09f1a379474c';
+const WELCOME_DISMISSED_STORAGE_KEY = 'syncmind-welcome-dismissed';
 const SMOOTH_TRANSITION = { duration: 0.15, ease: [0.22, 1, 0.36, 1] as const };
 
 interface AccessibleProject {
@@ -78,7 +80,8 @@ interface ProjectPageViewProps {
   isGlobalPage?: boolean;
 }
 
-type WorkspaceTab = 'sandbox' | 'health' | 'graph';
+type WorkspaceTab = 'health' | 'graph';
+type DrawerMode = 'connect' | 'tour';
 type FailedAction = 'discover' | 'dashboard' | 'sandbox' | 'seed' | 'reset';
 
 type HeatmapFilter =
@@ -126,18 +129,26 @@ export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
   const [confirmDiscardSpace, setConfirmDiscardSpace] = useState(false);
   const [accessibleProjects, setAccessibleProjects] = useState<AccessibleProject[]>([]);
   const [discoveryDone, setDiscoveryDone] = useState(!isGlobalPage && Boolean(initialProjectKey));
-  const [tab, setTab] = useState<WorkspaceTab>('sandbox');
+  const [tab, setTab] = useState<WorkspaceTab>('health');
   const [heatmapQuery, setHeatmapQuery] = useState('');
   const [heatmapFilter, setHeatmapFilter] = useState<HeatmapFilter>('all');
   const [dashboard, setDashboard] = useState<ProjectDashboardData | null>(null);
   const [sandbox, setSandbox] = useState<SandboxSimulationResult | null>(null);
-  const [activeEpoch, setActiveEpoch] = useState<number>(4);
+  const [activeEpoch, setActiveEpoch] = useState<number>(1);
   const [loadingDash, setLoadingDash] = useState(true);
   const [runningSandbox, setRunningSandbox] = useState(false);
   const [seedingDemo, setSeedingDemo] = useState(false);
   const [resettingDemo, setResettingDemo] = useState(false);
   const [confirmResetDemo, setConfirmResetDemo] = useState(false);
   const [showOnboarding, setShowOnboarding] = useState(false);
+  const [drawerMode, setDrawerMode] = useState<DrawerMode>('connect');
+  const [welcomeDismissed, setWelcomeDismissed] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem(WELCOME_DISMISSED_STORAGE_KEY) === '1';
+    } catch {
+      return false;
+    }
+  });
   const [selectedIde, setSelectedIde] = useState<IdeTargetId>('cursor');
   const [onboardingStep, setOnboardingStep] = useState<1 | 2 | 3>(1);
   const [ideInteracted, setIdeInteracted] = useState(false);
@@ -154,18 +165,27 @@ export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
   const { copiedKey, markCopied } = useCopiedKey();
   const { toasts, pushToast, dismissToast } = useToastQueue();
 
-  const userSelectedTabRef = useRef(false);
   const sandboxRef = useRef<SandboxSimulationResult | null>(null);
+  const drawerContentRef = useRef<HTMLDivElement | null>(null);
   const onboardingStep1Ref = useRef<HTMLDivElement | null>(null);
   const onboardingStep2Ref = useRef<HTMLDivElement | null>(null);
   const onboardingStep3Ref = useRef<HTMLDivElement | null>(null);
-  const sandboxSectionRef = useRef<HTMLDivElement | null>(null);
   const heatmapSearchRef = useRef<HTMLInputElement | null>(null);
   const customSpaceInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     sandboxRef.current = sandbox;
   }, [sandbox]);
+
+  useEffect(() => {
+    if (!showOnboarding) return;
+    const scrollParent = drawerContentRef.current?.closest('.sm-drawer-body');
+    if (scrollParent) {
+      scrollParent.scrollTo({ top: 0, behavior: 'smooth' });
+    } else {
+      drawerContentRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  }, [activeEpoch, drawerMode, showOnboarding]);
 
   const demoProjectKey = activeProjectKey || 'SANDBOX';
   const ideSpecs = buildIdeConnectSpecs(MCP_ENDPOINT);
@@ -178,8 +198,16 @@ export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
     showCustomSpace && spaceInput.trim().toUpperCase() !== activeProjectKey.toUpperCase();
 
   const selectTab = useCallback((nextTab: WorkspaceTab) => {
-    userSelectedTabRef.current = true;
     setTab(nextTab);
+  }, []);
+
+  const dismissWelcomeStrip = useCallback(() => {
+    setWelcomeDismissed(true);
+    try {
+      window.localStorage.setItem(WELCOME_DISMISSED_STORAGE_KEY, '1');
+    } catch {
+      // Ignore storage restrictions in sandboxed iframes
+    }
   }, []);
 
   const requestCloseCustomSpace = useCallback(() => {
@@ -232,9 +260,6 @@ export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
     try {
       const res = await invoke<ProjectDashboardData>('getProjectDashboardData', { projectKey: key });
       setDashboard(res);
-      if (!userSelectedTabRef.current && !sandboxRef.current) {
-        setTab(res.issues.length > 0 ? 'health' : 'sandbox');
-      }
     } catch (err) {
       setLastFailedAction('dashboard');
       setError(err instanceof Error ? err.message : 'Unable to load project dashboard.');
@@ -243,38 +268,47 @@ export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
     }
   };
 
-  const handleRunSandbox = async () => {
-    setRunningSandbox(true);
-    setError(null);
-    try {
-      const res = await invoke<SandboxSimulationResult>('runSandboxSimulation', {
-        projectKey: demoProjectKey
-      });
-      sandboxRef.current = res;
-      userSelectedTabRef.current = true;
-      setSandbox(res);
-      setActiveEpoch(1);
-      setTab('sandbox');
-      pushToast(
-        'success',
-        '4-Step Walkthrough loaded (Risk Heatmap & Linked Tickets Map updated).'
-      );
-    } catch (err) {
-      setLastFailedAction('sandbox');
-      setError(err instanceof Error ? err.message : 'Walkthrough simulation failed.');
-    } finally {
-      setRunningSandbox(false);
-    }
-  };
+  const handleRunSandbox = useCallback(
+    async (notify = true) => {
+      setRunningSandbox(true);
+      setError(null);
+      try {
+        const res = await invoke<SandboxSimulationResult>('runSandboxSimulation', {
+          projectKey: demoProjectKey
+        });
+        sandboxRef.current = res;
+        setSandbox(res);
+        setActiveEpoch(1);
+        if (notify) {
+          pushToast('success', '4-Step Interactive Tour loaded in read-only sandbox.');
+        }
+      } catch (err) {
+        setLastFailedAction('sandbox');
+        setError(err instanceof Error ? err.message : 'Walkthrough simulation failed.');
+      } finally {
+        setRunningSandbox(false);
+      }
+    },
+    [demoProjectKey, pushToast]
+  );
 
-  const handleCloseDemo = useCallback(() => {
-    sandboxRef.current = null;
-    setSandbox(null);
-    if ((dashboard?.issues.length ?? 0) > 0) {
-      setTab('health');
+  const openTourDrawer = useCallback(() => {
+    setDrawerMode('tour');
+    setShowOnboarding(true);
+    if (!sandboxRef.current && !runningSandbox) {
+      void handleRunSandbox(false);
     }
-    pushToast('info', 'Exited 4-Step Demo — back to live space view.');
-  }, [dashboard?.issues.length, pushToast]);
+  }, [handleRunSandbox, runningSandbox]);
+
+  const handleSwitchDrawerMode = useCallback(
+    (nextMode: DrawerMode) => {
+      setDrawerMode(nextMode);
+      if (nextMode === 'tour' && !sandboxRef.current && !runningSandbox) {
+        void handleRunSandbox(false);
+      }
+    },
+    [handleRunSandbox, runningSandbox]
+  );
 
   const handleSeedDemo = async () => {
     if (!activeProjectKey) return;
@@ -405,16 +439,7 @@ export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
     void loadDashboard(activeProjectKey);
   }, [discoveryDone, activeProjectKey]);
 
-  // Auto-scroll smoothly into view when launching the 4-Step Demo
-  useEffect(() => {
-    if (!sandbox) return;
-    const rafId = window.requestAnimationFrame(() => {
-      sandboxSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
-    });
-    return () => window.cancelAnimationFrame(rafId);
-  }, [sandbox]);
-
-  // Global keyboard shortcuts (Esc, ArrowLeft/ArrowRight in demo, / to search heatmap)
+  // Global keyboard shortcuts (Esc, ArrowLeft/ArrowRight in tour drawer, / to search heatmap)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -454,7 +479,7 @@ export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
         return;
       }
 
-      if (tab === 'sandbox' && sandbox) {
+      if (showOnboarding && drawerMode === 'tour' && sandbox) {
         if (e.key === 'ArrowLeft') {
           e.preventDefault();
           setActiveEpoch((prev) => Math.max(1, prev - 1));
@@ -467,7 +492,7 @@ export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
         }
       }
 
-      if (e.key === '/' && tab === 'health' && heatmapSearchRef.current) {
+      if (!showOnboarding && e.key === '/' && tab === 'health' && heatmapSearchRef.current) {
         e.preventDefault();
         heatmapSearchRef.current.focus();
       }
@@ -478,6 +503,7 @@ export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
   }, [
     confirmDiscardSpace,
     confirmResetDemo,
+    drawerMode,
     requestCloseCustomSpace,
     sandbox,
     showCustomSpace,
@@ -498,7 +524,6 @@ export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
   };
 
   const handleKpiSelect = (filter: HeatmapFilter) => {
-    userSelectedTabRef.current = true;
     if (tab === 'health' && heatmapFilter === filter && filter !== 'all') {
       setHeatmapFilter('all');
       setExplicitAllFilter(false);
@@ -722,42 +747,6 @@ export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
           </div>
 
           <div className="sm-header-controls">
-            {sandbox ? (
-              <Tooltip
-                content="Exit the 4-step walkthrough and return to live space data."
-                align="end"
-              >
-                <button
-                  type="button"
-                  data-testid="close-demo-btn"
-                  className="sm-btn"
-                  onClick={handleCloseDemo}
-                >
-                  <X size={13} strokeWidth={2.2} />
-                  Close Demo
-                </button>
-              </Tooltip>
-            ) : (
-              <Tooltip
-                content="Run an interactive 4-step cross-agent handoff simulation with zero setup."
-                align="end"
-              >
-                <button
-                  type="button"
-                  className="sm-btn"
-                  disabled={runningSandbox}
-                  onClick={handleRunSandbox}
-                >
-                  {runningSandbox ? (
-                    <Loader2 size={13} className="sm-spin" aria-hidden="true" />
-                  ) : (
-                    <Play size={13} strokeWidth={2.2} />
-                  )}
-                  {runningSandbox ? 'Running…' : 'Run 4-Step Demo'}
-                </button>
-              </Tooltip>
-            )}
-
             <Tooltip
               content="1-click MCP setup for Cursor, Claude Code, Antigravity (agy), and VS Code."
               align="end"
@@ -765,13 +754,31 @@ export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
               <button
                 type="button"
                 data-testid="connect-ide-btn"
-                className={`sm-btn ${
-                  showOnboarding ? 'sm-ide-btn-active' : !sandbox ? 'sm-btn-primary' : ''
-                }`}
-                onClick={() => setShowOnboarding((prev) => !prev)}
+                className="sm-btn sm-btn-primary"
+                onClick={() => {
+                  if (!showOnboarding) {
+                    setDrawerMode('connect');
+                  }
+                  setShowOnboarding((prev) => !prev);
+                }}
               >
                 <Plug size={13} strokeWidth={2} />
-                {showOnboarding ? 'Hide Setup Guide' : 'Connect IDE / Agent'}
+                {showOnboarding && drawerMode === 'connect'
+                  ? 'Hide Setup Guide'
+                  : 'Connect IDE / Agent'}
+              </button>
+            </Tooltip>
+
+            <Tooltip content="30s Interactive Tour (Safe Sandbox — read-only)" align="end">
+              <button
+                type="button"
+                data-testid="open-tour-btn"
+                className="sm-btn sm-btn-compact sm-btn-subtle"
+                aria-label="Take 30-second Safe Tour"
+                style={{ padding: '6px 8px' }}
+                onClick={openTourDrawer}
+              >
+                <HelpCircle size={14} strokeWidth={2} aria-hidden="true" />
               </button>
             </Tooltip>
 
@@ -801,6 +808,47 @@ export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
             </Tooltip>
           </div>
         </div>
+
+        <AnimatePresence initial={false}>
+          {!welcomeDismissed && !error && (
+            <motion.div
+              key="welcome-strip"
+              data-testid="welcome-strip"
+              className="sm-welcome-strip"
+              initial={{ opacity: 0, y: -4 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -4 }}
+              transition={SMOOTH_TRANSITION}
+            >
+              <div className="sm-welcome-strip-text">
+                First time on <strong>{activeProjectKey || 'SyncMind'}</strong>? Take a{' '}
+                <strong>30-second read-only tour</strong> to see how SyncMind works without
+                touching team tickets.
+              </div>
+              <div className="sm-welcome-strip-actions">
+                <button
+                  type="button"
+                  data-testid="welcome-start-tour-btn"
+                  className="sm-btn sm-btn-compact"
+                  onClick={openTourDrawer}
+                >
+                  <Play size={11} strokeWidth={2.2} aria-hidden="true" />
+                  Start 30s Tour
+                </button>
+                <button
+                  type="button"
+                  data-testid="welcome-dismiss-btn"
+                  className="sm-banner-close"
+                  aria-label="Dismiss welcome tip"
+                  title="Dismiss welcome tip"
+                  onClick={dismissWelcomeStrip}
+                >
+                  <X size={14} strokeWidth={2} aria-hidden="true" />
+                </button>
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
 
         <AnimatePresence initial={false}>
           {confirmDiscardSpace && showCustomSpace && (
@@ -872,359 +920,20 @@ export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
               <span>Welcome to SyncMind Control Plane</span>
               <span className="sm-pill sm-pill-brand">Cold-Start Ready</span>
             </div>
-            <p className="sm-subtitle">
-              No Jira spaces found yet — Run 4-Step Demo above or create a Space.
-            </p>
-          </div>
-        )}
-
-        {/* Phase B — 1-Click IDE Onboarding Slide-Over Drawer */}
-        {showOnboarding && (
-          <SlideOverDrawer
-            open
-            title={
-              <>
-                <Plug size={16} aria-hidden="true" />
-                Connect IDE / Agent (Forge MCP)
-              </>
-            }
-            subtitle="3-step setup for Cursor, Claude Code, Antigravity (agy), and VS Code."
-            headerActions={
-              <Tooltip
-                content="Copy a ready-to-paste prompt that teaches any agent the 5-step SyncMind loop."
-                align="end"
+            <div className="sm-composer-bar">
+              <p className="sm-subtitle" style={{ margin: 0 }}>
+                No Jira spaces found yet — take the 30-second Safe Tour or create a Space.
+              </p>
+              <button
+                type="button"
+                className="sm-btn sm-btn-compact"
+                onClick={openTourDrawer}
               >
-                <button
-                  type="button"
-                  className="sm-btn sm-btn-primary sm-btn-compact"
-                  onClick={() =>
-                    void copyText('starter-prompt', 'IDE MCP Starter Prompt', starterPrompt)
-                  }
-                >
-                  {copiedKey === 'starter-prompt' ? <Check size={12} /> : <Copy size={12} />}
-                  {copiedKey === 'starter-prompt' ? 'Copied Prompt' : 'Copy Starter Prompt'}
-                </button>
-              </Tooltip>
-            }
-            onClose={() => setShowOnboarding(false)}
-            width={600}
-          >
-            <div data-testid="onboarding-panel" className="sm-col-stack">
-              <nav
-                className="sm-stepper"
-                aria-label="IDE setup steps"
-                style={{ marginBottom: 0 }}
-              >
-                <button
-                  type="button"
-                  className={`sm-stepper-step ${
-                    ideInteracted
-                      ? 'sm-stepper-step-done'
-                      : onboardingStep === 1
-                        ? 'sm-stepper-step-active'
-                        : ''
-                  }`}
-                  aria-current={onboardingStep === 1 ? 'step' : undefined}
-                  onClick={() => jumpToOnboardingStep(1)}
-                >
-                  <span className="sm-step-num">
-                    {ideInteracted ? <Check size={11} aria-hidden="true" /> : '1'}
-                  </span>
-                  <span>Choose IDE</span>
-                </button>
-                <button
-                  type="button"
-                  className={`sm-stepper-step ${
-                    mcpInteracted
-                      ? 'sm-stepper-step-done'
-                      : onboardingStep === 2
-                        ? 'sm-stepper-step-active'
-                        : ''
-                  }`}
-                  aria-current={onboardingStep === 2 ? 'step' : undefined}
-                  onClick={() => jumpToOnboardingStep(2)}
-                >
-                  <span className="sm-step-num">
-                    {mcpInteracted ? <Check size={11} aria-hidden="true" /> : '2'}
-                  </span>
-                  <span>Connect MCP</span>
-                </button>
-                <button
-                  type="button"
-                  className={`sm-stepper-step ${
-                    rulesCopied
-                      ? 'sm-stepper-step-done'
-                      : onboardingStep === 3
-                        ? 'sm-stepper-step-active'
-                        : ''
-                  }`}
-                  aria-current={onboardingStep === 3 ? 'step' : undefined}
-                  onClick={() => jumpToOnboardingStep(3)}
-                >
-                  <span className="sm-step-num">
-                    {rulesCopied ? <Check size={11} aria-hidden="true" /> : '3'}
-                  </span>
-                  <span>Copy Agent Rules</span>
-                </button>
-              </nav>
-
-              <div ref={onboardingStep1Ref}>
-                <div className="sm-card-title">
-                  <span className="sm-section-title">
-                    <span className="sm-onb-step-num">1</span> Choose IDE
-                  </span>
-                  <span className="sm-meta-text">
-                    Selected: <strong>{activeIdeSpec.label}</strong>
-                  </span>
-                </div>
-
-                <div className="sm-ide-grid">
-                  <Tooltip
-                    content="Launches Cursor's native MCP install deep-link and copies .cursor/mcp.json as backup."
-                    align="start"
-                  >
-                    <a
-                      data-testid="ide-connect-cursor"
-                      className={`sm-ide-btn ${selectedIde === 'cursor' ? 'sm-ide-btn-active' : ''}`}
-                      href={ideSpecs.cursor.deepLinkUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      onClick={() => handleIdeConnect('cursor')}
-                    >
-                      <div className="sm-ide-btn-top">
-                        <span className="sm-ide-btn-title">
-                          <IdeGlyph ide="cursor" size={16} />
-                          {ideSpecs.cursor.label}
-                        </span>
-                        {copiedKey === 'ide-cursor' ? (
-                          <CopiedPill visible />
-                        ) : (
-                          <span className="sm-pill sm-pill-brand">1-Click URI</span>
-                        )}
-                      </div>
-                      <span className="sm-meta-text">{ideSpecs.cursor.shortDesc}</span>
-                    </a>
-                  </Tooltip>
-
-                  <Tooltip content="Copies the Claude Code HTTP MCP CLI command and shows the .mcp.json fallback.">
-                    <button
-                      type="button"
-                      data-testid="ide-connect-claude"
-                      className={`sm-ide-btn ${selectedIde === 'claude' ? 'sm-ide-btn-active' : ''}`}
-                      onClick={() => handleIdeConnect('claude')}
-                    >
-                      <div className="sm-ide-btn-top">
-                        <span className="sm-ide-btn-title">
-                          <IdeGlyph ide="claude" size={16} />
-                          {ideSpecs.claude.label}
-                        </span>
-                        {copiedKey === 'ide-claude' ? (
-                          <CopiedPill visible />
-                        ) : (
-                          <span className="sm-pill sm-pill-neutral">Copy CLI</span>
-                        )}
-                      </div>
-                      <span className="sm-meta-text">{ideSpecs.claude.shortDesc}</span>
-                    </button>
-                  </Tooltip>
-
-                  <Tooltip content="Copies the Antigravity (agy) CLI helper and reveals mcp_config.json with serverUrl.">
-                    <button
-                      type="button"
-                      data-testid="ide-connect-agy"
-                      className={`sm-ide-btn ${selectedIde === 'agy' ? 'sm-ide-btn-active' : ''}`}
-                      onClick={() => handleIdeConnect('agy')}
-                    >
-                      <div className="sm-ide-btn-top">
-                        <span className="sm-ide-btn-title">
-                          <IdeGlyph ide="agy" size={16} />
-                          {ideSpecs.agy.label}
-                        </span>
-                        {copiedKey === 'ide-agy' ? (
-                          <CopiedPill visible />
-                        ) : (
-                          <span className="sm-pill sm-pill-neutral">Copy CLI</span>
-                        )}
-                      </div>
-                      <span className="sm-meta-text">{ideSpecs.agy.shortDesc}</span>
-                    </button>
-                  </Tooltip>
-
-                  <Tooltip
-                    content="Launches VS Code's native vscode:mcp/install handler and displays .vscode/mcp.json."
-                    align="end"
-                  >
-                    <a
-                      data-testid="ide-connect-vscode"
-                      className={`sm-ide-btn ${selectedIde === 'vscode' ? 'sm-ide-btn-active' : ''}`}
-                      href={ideSpecs.vscode.deepLinkUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      onClick={() => handleIdeConnect('vscode')}
-                    >
-                      <div className="sm-ide-btn-top">
-                        <span className="sm-ide-btn-title">
-                          <IdeGlyph ide="vscode" size={16} />
-                          {ideSpecs.vscode.label}
-                        </span>
-                        {copiedKey === 'ide-vscode' ? (
-                          <CopiedPill visible />
-                        ) : (
-                          <span className="sm-pill sm-pill-brand">1-Click URI</span>
-                        )}
-                      </div>
-                      <span className="sm-meta-text">{ideSpecs.vscode.shortDesc}</span>
-                    </a>
-                  </Tooltip>
-                </div>
-              </div>
-
-              <div ref={onboardingStep2Ref} className="sm-card-sunken">
-                <div className="sm-card-title">
-                  <span className="sm-section-title">
-                    <span className="sm-onb-step-num">2</span>
-                    <FileCode2 size={14} /> Connect MCP — {activeIdeSpec.label} (
-                    {activeIdeSpec.configFileName})
-                  </span>
-                  <div className="sm-actions">
-                    {activeIdeSpec.cliCommand && (
-                      <button
-                        type="button"
-                        className="sm-btn sm-btn-compact"
-                        onClick={() => {
-                          setMcpInteracted(true);
-                          setOnboardingStep(3);
-                          void copyText(
-                            'fallback-cli',
-                            `${activeIdeSpec.label} CLI`,
-                            activeIdeSpec.cliCommand!
-                          );
-                        }}
-                      >
-                        {copiedKey === 'fallback-cli' ? <Check size={12} /> : <Copy size={12} />}
-                        {copiedKey === 'fallback-cli' ? 'Copied CLI' : 'Copy CLI Command'}
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      className="sm-btn sm-btn-compact"
-                      onClick={() => {
-                        setMcpInteracted(true);
-                        setOnboardingStep(3);
-                        void copyText(
-                          'fallback-json',
-                          activeIdeSpec.configFileName,
-                          activeIdeSpec.configJson
-                        );
-                      }}
-                    >
-                      {copiedKey === 'fallback-json' ? <Check size={12} /> : <Copy size={12} />}
-                      {copiedKey === 'fallback-json'
-                        ? 'Copied JSON'
-                        : `Copy ${activeIdeSpec.configFileName}`}
-                    </button>
-                  </div>
-                </div>
-                <div className="sm-composer-bar sm-m0-mb8">
-                  <p className="sm-meta-text" style={{ margin: 0 }}>
-                    Enable <code>syncmind-mcp-server</code> once in{' '}
-                    <code>admin.atlassian.com</code> (
-                    <strong>Apps → Sites → [Your Site] → Connected apps</strong>).
-                  </p>
-                  <Tooltip
-                    content="Opens admin.atlassian.com in a new tab so you can enable SyncMind MCP tools once."
-                    align="end"
-                  >
-                    <button
-                      type="button"
-                      data-testid="admin-mcp-shortcut"
-                      className="sm-btn sm-btn-compact"
-                      onClick={() => {
-                        setMcpInteracted(true);
-                        setOnboardingStep(3);
-                        void handleOpenAdminMcp();
-                      }}
-                    >
-                      <ExternalLink size={12} /> Open Atlassian Admin MCP Settings
-                    </button>
-                  </Tooltip>
-                </div>
-                <p className="sm-meta-text sm-m0-mb8">
-                  Forge MCP Server Endpoint: <code>{MCP_ENDPOINT}</code>
-                </p>
-                {activeIdeSpec.cliCommand && (
-                  <pre className="sm-code sm-m0-mb8">{activeIdeSpec.cliCommand}</pre>
-                )}
-                <pre className="sm-code">{activeIdeSpec.configJson}</pre>
-              </div>
-
-              <div ref={onboardingStep3Ref} className="sm-card-sunken">
-                <div className="sm-composer-bar">
-                  <div>
-                    <span className="sm-section-title">
-                      <span className="sm-onb-step-num">3</span> Copy Agent Rules
-                    </span>
-                    <div className="sm-subtitle">
-                      Teaches your IDE agent to run preflight, claim locks, save dead-ends, and
-                      submit AC proofs automatically.
-                    </div>
-                  </div>
-                  <div className="sm-actions">
-                    <Tooltip content="Copy the mandatory 5-step SyncMind protocol formatted for Cursor (.cursorrules).">
-                      <button
-                        type="button"
-                        data-testid="copy-rules-cursorrules"
-                        className="sm-btn sm-btn-compact"
-                        onClick={() => {
-                          setRulesCopied(true);
-                          setOnboardingStep(3);
-                          void copyText('rules-cursor', '.cursorrules template', cursorRulesText);
-                        }}
-                      >
-                        {copiedKey === 'rules-cursor' ? <Check size={12} /> : <Copy size={12} />}
-                        {copiedKey === 'rules-cursor'
-                          ? 'Copied .cursorrules'
-                          : 'Copy .cursorrules'}
-                      </button>
-                    </Tooltip>
-                    <Tooltip
-                      content="Copy the mandatory 5-step SyncMind protocol formatted for Claude Code (CLAUDE.md)."
-                      align="end"
-                    >
-                      <button
-                        type="button"
-                        data-testid="copy-rules-claudemd"
-                        className="sm-btn sm-btn-compact"
-                        onClick={() => {
-                          setRulesCopied(true);
-                          setOnboardingStep(3);
-                          void copyText('rules-claude', 'CLAUDE.md template', claudeMdText);
-                        }}
-                      >
-                        {copiedKey === 'rules-claude' ? <Check size={12} /> : <Copy size={12} />}
-                        {copiedKey === 'rules-claude' ? 'Copied CLAUDE.md' : 'Copy CLAUDE.md'}
-                      </button>
-                    </Tooltip>
-                  </div>
-                </div>
-                {clipboardFallback && (
-                  <div className="sm-mt-12" data-testid="clipboard-fallback-box">
-                    <div className="sm-card-title">
-                      <span>{clipboardFallback.label} (Select &amp; Copy)</span>
-                      <button
-                        type="button"
-                        className="sm-btn sm-btn-compact"
-                        onClick={() => setClipboardFallback(null)}
-                      >
-                        Dismiss
-                      </button>
-                    </div>
-                    <pre className="sm-code">{clipboardFallback.text}</pre>
-                  </div>
-                )}
-              </div>
+                <Play size={12} aria-hidden="true" />
+                Start 30s Safe Tour
+              </button>
             </div>
-          </SlideOverDrawer>
+          </div>
         )}
       </header>
 
@@ -1349,7 +1058,7 @@ export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
         </div>
       </section>
 
-      {/* Tier 3: Primary Workspace (Sticky Tab Strip + Active Workspace) */}
+      {/* Tier 3: Primary Workspace (Pure 2-Tab Live Workspace) */}
       <section className="sm-zone" aria-label="Workspace">
         <div className="sm-tabs sm-tabs-sticky" role="tablist" aria-label="Workspace views">
           <button
@@ -1374,21 +1083,6 @@ export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
           <button
             type="button"
             role="tab"
-            aria-selected={tab === 'sandbox'}
-            className={`sm-tab ${tab === 'sandbox' ? 'sm-tab-active' : ''}`}
-            onClick={() => selectTab('sandbox')}
-          >
-            <Play size={13} />
-            4-Step Interactive Demo
-            {sandbox && <span className="sm-pill sm-pill-brand">Live</span>}
-            {tab === 'sandbox' && (
-              <motion.span layoutId="sm-cp-tab-indicator" className="sm-tab-indicator" />
-            )}
-          </button>
-
-          <button
-            type="button"
-            role="tab"
             aria-selected={tab === 'graph'}
             className={`sm-tab ${tab === 'graph' ? 'sm-tab-active' : ''}`}
             onClick={() => selectTab('graph')}
@@ -1402,306 +1096,6 @@ export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
         </div>
 
         <AnimatePresence mode="wait" initial={false}>
-          {tab === 'sandbox' && (
-            <motion.div
-              key="tab-sandbox"
-              ref={sandboxSectionRef}
-              initial={{ opacity: 0, y: 4 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -4 }}
-              transition={SMOOTH_TRANSITION}
-            >
-              {!sandbox ? (
-                <div className="sm-card sm-card-white">
-                  <div className="sm-card-title">
-                    <span className="sm-section-title">30-Second Cross-Agent Walkthrough</span>
-                    <div className="sm-actions">
-                      <Tooltip
-                        content="Writes two sample tickets into this Jira space's KVS storage for live heatmap testing."
-                        align="end"
-                      >
-                        <button
-                          type="button"
-                          className="sm-btn sm-btn-compact"
-                          disabled={seedingDemo || resettingDemo || !activeProjectKey}
-                          onClick={handleSeedDemo}
-                        >
-                          {seedingDemo && (
-                            <Loader2 size={12} className="sm-spin" aria-hidden="true" />
-                          )}
-                          {seedingDemo ? 'Seeding…' : 'Seed Sample Tickets'}
-                        </button>
-                      </Tooltip>
-                    </div>
-                  </div>
-                  <p className="sm-subtitle sm-m0-mb8">
-                    Click <strong>Run 4-Step Demo</strong> in the header above to watch two coding
-                    agents and the Shadow Reviewer collaborate on a real feature handoff with zero
-                    external setup:
-                  </p>
-                  <div className="sm-demo-grid-2x2">
-                    <div className="sm-demo-step-card">
-                      <div className="sm-demo-step-head">
-                        <span className="sm-demo-step-badge">1</span>
-                        <strong>Shared Dead-End Memory &amp; Redaction</strong>
-                      </div>
-                      <div className="sm-subtitle">
-                        Cursor hits a failing Redis approach (saved permanently so nobody repeats
-                        it) while an accidental secret token is scrubbed before storage.
-                      </div>
-                    </div>
-
-                    <div className="sm-demo-step-card">
-                      <div className="sm-demo-step-head">
-                        <span className="sm-demo-step-badge">2</span>
-                        <strong>Conflict Guard &amp; Handoff</strong>
-                      </div>
-                      <div className="sm-subtitle">
-                        Claude Code is blocked from overwriting Cursor&apos;s active lock, inherits
-                        the dead-end guardrail, and detects a sibling conflict on{' '}
-                        <code>{demoProjectKey}-100</code>.
-                      </div>
-                    </div>
-
-                    <div className="sm-demo-step-card">
-                      <div className="sm-demo-step-head">
-                        <span className="sm-demo-step-badge">3</span>
-                        <strong>Mid-Flight Spec Guard &amp; Audit Proof</strong>
-                      </div>
-                      <div className="sm-subtitle">
-                        PM adds a new requirement and updates the linked Confluence spec mid-coding
-                        → stale assumptions are flagged → updated tests reach 100% verified.
-                      </div>
-                    </div>
-
-                    <div className="sm-demo-step-card">
-                      <div className="sm-demo-step-head">
-                        <span className="sm-demo-step-badge">4</span>
-                        <strong>Reopen Root-Cause Review</strong>
-                      </div>
-                      <div className="sm-subtitle">
-                        When the ticket reopens, SyncMind attributes causes across Spec Changes,
-                        Agent Handoffs, and Proof Gaps.
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              ) : (
-                <div>
-                  <div className="sm-epoch-bar">
-                    {sandbox.epochs.map((ep) => (
-                      <button
-                        key={ep.epoch}
-                        type="button"
-                        className={`sm-epoch-btn ${
-                          activeEpoch === ep.epoch ? 'sm-epoch-btn-active' : ''
-                        }`}
-                        onClick={() => setActiveEpoch(ep.epoch)}
-                      >
-                        <div className="sm-composer-bar">
-                          <strong>Step {ep.epoch}</strong>
-                          <span className={verdictPillClass(ep.verdict)}>
-                            {getPlainVerdictLabel(ep.verdict)}
-                          </span>
-                        </div>
-                        <div className="sm-subtitle">{ep.title.replace(/^Epoch \d+ — /, '')}</div>
-                      </button>
-                    ))}
-                  </div>
-
-                  <AnimatePresence mode="wait" initial={false}>
-                    {currentEpoch && (
-                      <motion.div
-                        key={`epoch-${currentEpoch.epoch}`}
-                        initial={{ opacity: 0, y: 4 }}
-                        animate={{ opacity: 1, y: 0 }}
-                        exit={{ opacity: 0, y: -4 }}
-                        transition={SMOOTH_TRANSITION}
-                        className="sm-card sm-card-white"
-                      >
-                        <div className="sm-header">
-                          <div>
-                            <h3 className="sm-title">
-                              {currentEpoch.title.replace(/^Epoch /, 'Step ')}
-                            </h3>
-                            <p className="sm-subtitle">
-                              {currentEpoch.subtitle} ·{' '}
-                              <span className="sm-meta-text">Use ← / → keys to step</span>
-                            </p>
-                          </div>
-                          <div className="sm-actions">
-                            <span className="sm-pill sm-pill-blocked">
-                              Dead-Ends: {currentEpoch.dead_end_count}
-                            </span>
-                            <span className="sm-pill sm-pill-purple">
-                              Secrets Scrubbed: {currentEpoch.redaction_count}
-                            </span>
-                            <span className={verdictPillClass(currentEpoch.verdict)}>
-                              {getPlainVerdictLabel(currentEpoch.verdict)} (
-                              {currentEpoch.coverage_score}%)
-                            </span>
-                            {activeEpoch > 1 && (
-                              <button
-                                type="button"
-                                className="sm-btn sm-btn-compact"
-                                onClick={() => setActiveEpoch(activeEpoch - 1)}
-                              >
-                                <ArrowLeft size={12} /> Prev
-                              </button>
-                            )}
-                            {activeEpoch < 4 && (
-                              <button
-                                type="button"
-                                className="sm-btn sm-btn-primary sm-btn-compact"
-                                onClick={() => setActiveEpoch(activeEpoch + 1)}
-                              >
-                                Next <ArrowRight size={12} />
-                              </button>
-                            )}
-                            <button
-                              type="button"
-                              data-testid="exit-demo-inline-btn"
-                              className="sm-btn sm-btn-compact"
-                              onClick={handleCloseDemo}
-                            >
-                              <X size={12} /> Exit Demo
-                            </button>
-                          </div>
-                        </div>
-
-                        {currentEpoch.collisions.length > 0 && (
-                          <div className="sm-banner sm-banner-error">
-                            <ShieldAlert size={15} className="sm-banner-icon" />
-                            <span>
-                              <strong>Sibling Ticket Conflict Detected:</strong>{' '}
-                              {currentEpoch.collisions.map((c) => c.summary).join(' | ')}
-                            </span>
-                          </div>
-                        )}
-
-                        <div className="sm-workspace-grid">
-                          <div className="sm-card-sunken">
-                            <div className="sm-card-title">What Happened</div>
-                            <ul className="sm-list">
-                              {currentEpoch.events.map((ev, i) => (
-                                <li key={i} className="sm-list-item">
-                                  {ev}
-                                </li>
-                              ))}
-                            </ul>
-                          </div>
-
-                          <div className="sm-card-sunken">
-                            <div className="sm-card-title">Linked Tickets Map</div>
-                            <BlastRadiusSvg
-                              centerKey={currentEpoch.state.issue_key}
-                              centerLabel={currentEpoch.state.issue_summary}
-                              verdict={currentEpoch.verdict}
-                              neighbors={currentEpoch.state.neighbors}
-                              collisions={currentEpoch.collisions}
-                              onOpenIssue={(issueKey) => void handleHeatmapCardClick(issueKey, true)}
-                            />
-                          </div>
-                        </div>
-
-                        {currentEpoch.receipt && (
-                          <div className="sm-card-sunken sm-mb-12">
-                            <div className="sm-card-title">
-                              <span className="sm-section-title">
-                                <ShieldCheck size={14} /> Acceptance Criteria Verification
-                              </span>
-                              <span className={verdictPillClass(currentEpoch.receipt.verdict)}>
-                                {getPlainVerdictLabel(currentEpoch.receipt.verdict)} (
-                                {currentEpoch.receipt.coverage_score}%)
-                              </span>
-                            </div>
-                            <div className="sm-table-wrap">
-                              <table className="sm-table">
-                                <thead>
-                                  <tr>
-                                    <th>AC</th>
-                                    <th>Requirement</th>
-                                    <th>Status</th>
-                                    <th>Conf.</th>
-                                    <th>Evidence Refs</th>
-                                  </tr>
-                                </thead>
-                                <tbody>
-                                  {currentEpoch.receipt.ac_matrix.map((row) => (
-                                    <tr key={row.ac_id}>
-                                      <td>
-                                        <strong>{row.ac_id}</strong>
-                                      </td>
-                                      <td>{row.requirement}</td>
-                                      <td>{row.status}</td>
-                                      <td>{Math.round(row.confidence * 100)}%</td>
-                                      <td>{row.evidence_refs.join(', ') || '—'}</td>
-                                    </tr>
-                                  ))}
-                                </tbody>
-                              </table>
-                            </div>
-                          </div>
-                        )}
-
-                        {currentEpoch.autopsy && (
-                          <div className="sm-card-sunken sm-mb-12">
-                            <div className="sm-card-title">
-                              <span>Reopen Root-Cause Review</span>
-                              <span className="sm-pill sm-pill-blocked">
-                                {currentEpoch.autopsy.from_status} →{' '}
-                                {currentEpoch.autopsy.to_status}
-                              </span>
-                            </div>
-                            <p className="sm-m0-mb8">
-                              <strong>Primary Cause:</strong> {currentEpoch.autopsy.primary_cause}
-                            </p>
-                            <div className="sm-grid-2">
-                              {currentEpoch.autopsy.lanes.map((lane) => (
-                                <div key={lane.lane} className="sm-list-item">
-                                  <strong>{lane.lane}</strong> ({lane.severity})
-                                  <div className="sm-subtitle">{lane.findings.join(' ')}</div>
-                                </div>
-                              ))}
-                            </div>
-                          </div>
-                        )}
-
-                        <details className="sm-card sm-details" data-testid="engine-details">
-                          <summary>
-                            <span className="sm-title-group">
-                              <SlidersHorizontal size={13} />
-                              <span>
-                                Engine Details (Vector Clock, Token Compression &amp; Kernel
-                                Telemetry)
-                              </span>
-                            </span>
-                            <ChevronDown size={14} />
-                          </summary>
-                          <p className="sm-meta-text">
-                            Vector Clock: (J:{currentEpoch.clock.J}, C:{currentEpoch.clock.C}, A:
-                            {currentEpoch.clock.A}) · Role: {currentEpoch.lens.role} · Format:{' '}
-                            {currentEpoch.lens.format.toUpperCase()} · Tokens:{' '}
-                            {currentEpoch.lens.raw_estimated_tokens} →{' '}
-                            {currentEpoch.lens.estimated_tokens} ({currentEpoch.lens.savings_pct}%
-                            saved
-                            {currentEpoch.lens.toon_savings_pct !== undefined
-                              ? `, TOON -${currentEpoch.lens.toon_savings_pct}%`
-                              : ''}
-                            ) · Reconciliation: Jaccard ≥ 0.72 + clause polarity guard
-                          </p>
-                          {currentEpoch.toon_preview && (
-                            <pre className="sm-code">{currentEpoch.toon_preview}</pre>
-                          )}
-                        </details>
-                      </motion.div>
-                    )}
-                  </AnimatePresence>
-                </div>
-              )}
-            </motion.div>
-          )}
-
           {tab === 'health' && (
             <motion.div
               key="tab-health"
@@ -1725,54 +1119,7 @@ export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
                       : `${heatmapIssues.length} ticket(s)`}
                   </span>
                 </div>
-                <div className="sm-actions">
-                  <Tooltip content="Seed two sample Jira records into Forge KVS for quick exploration.">
-                    <button
-                      type="button"
-                      className="sm-btn sm-btn-compact"
-                      disabled={seedingDemo || resettingDemo || !activeProjectKey}
-                      onClick={handleSeedDemo}
-                    >
-                      {seedingDemo && (
-                        <Loader2 size={12} className="sm-spin" aria-hidden="true" />
-                      )}
-                      {seedingDemo ? 'Seeding…' : 'Seed Sample Tickets'}
-                    </button>
-                  </Tooltip>
-                  <Tooltip content="Remove seeded demo records from Forge KVS." align="end">
-                    <button
-                      type="button"
-                      data-testid="reset-demo-btn"
-                      className="sm-btn sm-btn-compact"
-                      disabled={seedingDemo || resettingDemo || !activeProjectKey}
-                      onClick={() => setConfirmResetDemo(true)}
-                    >
-                      {resettingDemo ? (
-                        <Loader2 size={12} className="sm-spin" aria-hidden="true" />
-                      ) : (
-                        <RotateCcw size={12} />
-                      )}
-                      {resettingDemo ? 'Resetting…' : 'Reset Demo'}
-                    </button>
-                  </Tooltip>
-                </div>
               </div>
-
-              <AnimatePresence initial={false}>
-                {confirmResetDemo && (
-                  <InlineConfirmBar
-                    key="confirm-reset-demo"
-                    tone="danger"
-                    testId="confirm-reset-demo"
-                    message="Reset demo tickets in this space? This clears sample data."
-                    confirmLabel={resettingDemo ? 'Resetting…' : 'Reset Demo'}
-                    cancelLabel="Cancel"
-                    busy={resettingDemo}
-                    onConfirm={() => void handleResetDemo()}
-                    onCancel={() => setConfirmResetDemo(false)}
-                  />
-                )}
-              </AnimatePresence>
 
               {heatmapIssues.length > 0 && (
                 <div className="sm-filter-bar">
@@ -1878,16 +1225,45 @@ export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
               )}
 
               {heatmapIssues.length === 0 ? (
-                <div className="sm-empty-state">
-                  {activeProjectKey ? (
-                    <span>
-                      No Jira tickets tracked in space <strong>{activeProjectKey}</strong> yet. Open
-                      any ticket, click <strong>Seed Sample Tickets</strong>, or run the 4-Step
-                      Demo.
-                    </span>
-                  ) : (
-                    <span>No Jira spaces found yet — run the 4-Step Demo or create a Space.</span>
-                  )}
+                <div
+                  className="sm-empty-state"
+                  style={{ justifyContent: 'space-between', flexWrap: 'wrap', gap: 12 }}
+                >
+                  <div>
+                    {activeProjectKey ? (
+                      <span>
+                        No Jira tickets tracked in space <strong>{activeProjectKey}</strong> yet.
+                        Take the 30-second Safe Tour or seed sample tickets to populate this space.
+                      </span>
+                    ) : (
+                      <span>
+                        No Jira spaces found yet — take the 30-second Safe Tour or create a Space.
+                      </span>
+                    )}
+                  </div>
+                  <div className="sm-actions">
+                    <button
+                      type="button"
+                      className="sm-btn sm-btn-compact"
+                      onClick={openTourDrawer}
+                    >
+                      <Play size={12} aria-hidden="true" />
+                      Start 30s Safe Tour
+                    </button>
+                    {activeProjectKey && (
+                      <button
+                        type="button"
+                        className="sm-btn sm-btn-compact"
+                        disabled={seedingDemo || resettingDemo}
+                        onClick={handleSeedDemo}
+                      >
+                        {seedingDemo && (
+                          <Loader2 size={12} className="sm-spin" aria-hidden="true" />
+                        )}
+                        {seedingDemo ? 'Seeding…' : 'Seed Sample Tickets'}
+                      </button>
+                    )}
+                  </div>
                 </div>
               ) : filteredHeatmapIssues.length === 0 ? (
                 <div
@@ -1980,15 +1356,26 @@ export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
                 <span className="sm-meta-text">{demoProjectKey}</span>
               </div>
               <BlastRadiusSvg
-                centerKey={currentEpoch?.state.issue_key ?? demoProjectKey}
-                centerLabel={
-                  currentEpoch?.state.issue_summary ??
-                  (activeProjectKey ? `Space ${activeProjectKey}` : 'Sandbox Preview')
+                centerKey={
+                  isSandboxPreviewMode
+                    ? (currentEpoch?.state.issue_key ?? demoProjectKey)
+                    : demoProjectKey
                 }
-                verdict={currentEpoch?.verdict ?? `${heatmapIssues.length} TICKETS`}
+                centerLabel={
+                  isSandboxPreviewMode
+                    ? (currentEpoch?.state.issue_summary ?? 'Sandbox Preview')
+                    : activeProjectKey
+                      ? `Space ${activeProjectKey}`
+                      : 'Sandbox Preview'
+                }
+                verdict={
+                  isSandboxPreviewMode
+                    ? (currentEpoch?.verdict ?? `${heatmapIssues.length} TICKETS`)
+                    : `${heatmapIssues.length} TICKETS`
+                }
                 projectIssues={heatmapIssues}
-                neighbors={currentEpoch?.state.neighbors}
-                collisions={currentEpoch?.collisions}
+                neighbors={isSandboxPreviewMode ? currentEpoch?.state.neighbors : undefined}
+                collisions={isSandboxPreviewMode ? currentEpoch?.collisions : undefined}
                 onOpenIssue={(issueKey) => void handleHeatmapCardClick(issueKey)}
               />
             </motion.div>
@@ -2006,6 +1393,800 @@ export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
           Egress
         </span>
       </footer>
+
+      {/* Unified Get Started Slide-Over Drawer (Connect IDE + 4-Step Interactive Tour) */}
+      {showOnboarding && (
+        <SlideOverDrawer
+          open
+          title={
+            drawerMode === 'connect' ? (
+              <>
+                <Plug size={16} aria-hidden="true" />
+                Connect IDE / Agent (Forge MCP)
+              </>
+            ) : (
+              <>
+                <Play size={16} aria-hidden="true" />
+                4-Step Interactive Tour
+              </>
+            )
+          }
+          subtitle={
+            drawerMode === 'connect'
+              ? '3-step setup for Cursor, Claude Code, Antigravity (agy), and VS Code.'
+              : '30-second cross-agent walkthrough in an isolated read-only sandbox.'
+          }
+          headerActions={
+            drawerMode === 'connect' ? (
+              <Tooltip
+                content="Copy a ready-to-paste prompt that teaches any agent the 5-step SyncMind loop."
+                align="end"
+              >
+                <button
+                  type="button"
+                  className="sm-btn sm-btn-primary sm-btn-compact"
+                  onClick={() =>
+                    void copyText('starter-prompt', 'IDE MCP Starter Prompt', starterPrompt)
+                  }
+                >
+                  {copiedKey === 'starter-prompt' ? <Check size={12} /> : <Copy size={12} />}
+                  {copiedKey === 'starter-prompt' ? 'Copied Prompt' : 'Copy Starter Prompt'}
+                </button>
+              </Tooltip>
+            ) : undefined
+          }
+          onClose={() => {
+            setConfirmResetDemo(false);
+            setShowOnboarding(false);
+          }}
+          width={680}
+        >
+          <div ref={drawerContentRef} data-testid="onboarding-panel" className="sm-col-stack">
+            <div className="sm-drawer-mode-bar" role="tablist" aria-label="Get started modes">
+              <button
+                type="button"
+                role="tab"
+                data-testid="drawer-mode-connect"
+                aria-selected={drawerMode === 'connect'}
+                className={`sm-drawer-mode-btn ${
+                  drawerMode === 'connect' ? 'sm-drawer-mode-btn-active' : ''
+                }`}
+                onClick={() => handleSwitchDrawerMode('connect')}
+              >
+                <Plug size={13} aria-hidden="true" />
+                Connect Your IDE (3 Steps)
+              </button>
+              <button
+                type="button"
+                role="tab"
+                data-testid="drawer-mode-tour"
+                aria-selected={drawerMode === 'tour'}
+                className={`sm-drawer-mode-btn ${
+                  drawerMode === 'tour' ? 'sm-drawer-mode-btn-active' : ''
+                }`}
+                onClick={() => handleSwitchDrawerMode('tour')}
+              >
+                <Play size={13} aria-hidden="true" />
+                4-Step Interactive Tour
+              </button>
+            </div>
+
+            {drawerMode === 'connect' ? (
+              <div className="sm-col-stack">
+                <nav
+                  className="sm-stepper"
+                  aria-label="IDE setup steps"
+                  style={{ marginBottom: 0 }}
+                >
+                  <button
+                    type="button"
+                    className={`sm-stepper-step ${
+                      ideInteracted
+                        ? 'sm-stepper-step-done'
+                        : onboardingStep === 1
+                          ? 'sm-stepper-step-active'
+                          : ''
+                    }`}
+                    aria-current={onboardingStep === 1 ? 'step' : undefined}
+                    onClick={() => jumpToOnboardingStep(1)}
+                  >
+                    <span className="sm-step-num">
+                      {ideInteracted ? <Check size={11} aria-hidden="true" /> : '1'}
+                    </span>
+                    <span>Choose IDE</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={`sm-stepper-step ${
+                      mcpInteracted
+                        ? 'sm-stepper-step-done'
+                        : onboardingStep === 2
+                          ? 'sm-stepper-step-active'
+                          : ''
+                    }`}
+                    aria-current={onboardingStep === 2 ? 'step' : undefined}
+                    onClick={() => jumpToOnboardingStep(2)}
+                  >
+                    <span className="sm-step-num">
+                      {mcpInteracted ? <Check size={11} aria-hidden="true" /> : '2'}
+                    </span>
+                    <span>Connect MCP</span>
+                  </button>
+                  <button
+                    type="button"
+                    className={`sm-stepper-step ${
+                      rulesCopied
+                        ? 'sm-stepper-step-done'
+                        : onboardingStep === 3
+                          ? 'sm-stepper-step-active'
+                          : ''
+                    }`}
+                    aria-current={onboardingStep === 3 ? 'step' : undefined}
+                    onClick={() => jumpToOnboardingStep(3)}
+                  >
+                    <span className="sm-step-num">
+                      {rulesCopied ? <Check size={11} aria-hidden="true" /> : '3'}
+                    </span>
+                    <span>Copy Agent Rules</span>
+                  </button>
+                </nav>
+
+                <div ref={onboardingStep1Ref}>
+                  <div className="sm-card-title">
+                    <span className="sm-section-title">
+                      <span className="sm-onb-step-num">1</span> Choose IDE
+                    </span>
+                    <span className="sm-meta-text">
+                      Selected: <strong>{activeIdeSpec.label}</strong>
+                    </span>
+                  </div>
+
+                  <div className="sm-ide-grid">
+                    <Tooltip
+                      content="Launches Cursor's native MCP install deep-link and copies .cursor/mcp.json as backup."
+                      align="start"
+                    >
+                      <a
+                        data-testid="ide-connect-cursor"
+                        className={`sm-ide-btn ${selectedIde === 'cursor' ? 'sm-ide-btn-active' : ''}`}
+                        href={ideSpecs.cursor.deepLinkUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        onClick={() => handleIdeConnect('cursor')}
+                      >
+                        <div className="sm-ide-btn-top">
+                          <span className="sm-ide-btn-title">
+                            <IdeGlyph ide="cursor" size={16} />
+                            {ideSpecs.cursor.label}
+                          </span>
+                          {copiedKey === 'ide-cursor' ? (
+                            <CopiedPill visible />
+                          ) : (
+                            <span className="sm-pill sm-pill-brand">1-Click URI</span>
+                          )}
+                        </div>
+                        <span className="sm-meta-text">{ideSpecs.cursor.shortDesc}</span>
+                      </a>
+                    </Tooltip>
+
+                    <Tooltip content="Copies the Claude Code HTTP MCP CLI command and shows the .mcp.json fallback.">
+                      <button
+                        type="button"
+                        data-testid="ide-connect-claude"
+                        className={`sm-ide-btn ${selectedIde === 'claude' ? 'sm-ide-btn-active' : ''}`}
+                        onClick={() => handleIdeConnect('claude')}
+                      >
+                        <div className="sm-ide-btn-top">
+                          <span className="sm-ide-btn-title">
+                            <IdeGlyph ide="claude" size={16} />
+                            {ideSpecs.claude.label}
+                          </span>
+                          {copiedKey === 'ide-claude' ? (
+                            <CopiedPill visible />
+                          ) : (
+                            <span className="sm-pill sm-pill-neutral">Copy CLI</span>
+                          )}
+                        </div>
+                        <span className="sm-meta-text">{ideSpecs.claude.shortDesc}</span>
+                      </button>
+                    </Tooltip>
+
+                    <Tooltip content="Copies the Antigravity (agy) CLI helper and reveals mcp_config.json with serverUrl.">
+                      <button
+                        type="button"
+                        data-testid="ide-connect-agy"
+                        className={`sm-ide-btn ${selectedIde === 'agy' ? 'sm-ide-btn-active' : ''}`}
+                        onClick={() => handleIdeConnect('agy')}
+                      >
+                        <div className="sm-ide-btn-top">
+                          <span className="sm-ide-btn-title">
+                            <IdeGlyph ide="agy" size={16} />
+                            {ideSpecs.agy.label}
+                          </span>
+                          {copiedKey === 'ide-agy' ? (
+                            <CopiedPill visible />
+                          ) : (
+                            <span className="sm-pill sm-pill-neutral">Copy CLI</span>
+                          )}
+                        </div>
+                        <span className="sm-meta-text">{ideSpecs.agy.shortDesc}</span>
+                      </button>
+                    </Tooltip>
+
+                    <Tooltip
+                      content="Launches VS Code's native vscode:mcp/install handler and displays .vscode/mcp.json."
+                      align="end"
+                    >
+                      <a
+                        data-testid="ide-connect-vscode"
+                        className={`sm-ide-btn ${selectedIde === 'vscode' ? 'sm-ide-btn-active' : ''}`}
+                        href={ideSpecs.vscode.deepLinkUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        onClick={() => handleIdeConnect('vscode')}
+                      >
+                        <div className="sm-ide-btn-top">
+                          <span className="sm-ide-btn-title">
+                            <IdeGlyph ide="vscode" size={16} />
+                            {ideSpecs.vscode.label}
+                          </span>
+                          {copiedKey === 'ide-vscode' ? (
+                            <CopiedPill visible />
+                          ) : (
+                            <span className="sm-pill sm-pill-brand">1-Click URI</span>
+                          )}
+                        </div>
+                        <span className="sm-meta-text">{ideSpecs.vscode.shortDesc}</span>
+                      </a>
+                    </Tooltip>
+                  </div>
+                </div>
+
+                <div ref={onboardingStep2Ref} className="sm-card-sunken">
+                  <div className="sm-card-title">
+                    <span className="sm-section-title">
+                      <span className="sm-onb-step-num">2</span>
+                      <FileCode2 size={14} /> Connect MCP — {activeIdeSpec.label} (
+                      {activeIdeSpec.configFileName})
+                    </span>
+                    <div className="sm-actions">
+                      {activeIdeSpec.cliCommand && (
+                        <button
+                          type="button"
+                          className="sm-btn sm-btn-compact"
+                          onClick={() => {
+                            setMcpInteracted(true);
+                            setOnboardingStep(3);
+                            void copyText(
+                              'fallback-cli',
+                              `${activeIdeSpec.label} CLI`,
+                              activeIdeSpec.cliCommand!
+                            );
+                          }}
+                        >
+                          {copiedKey === 'fallback-cli' ? <Check size={12} /> : <Copy size={12} />}
+                          {copiedKey === 'fallback-cli' ? 'Copied CLI' : 'Copy CLI Command'}
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="sm-btn sm-btn-compact"
+                        onClick={() => {
+                          setMcpInteracted(true);
+                          setOnboardingStep(3);
+                          void copyText(
+                            'fallback-json',
+                            activeIdeSpec.configFileName,
+                            activeIdeSpec.configJson
+                          );
+                        }}
+                      >
+                        {copiedKey === 'fallback-json' ? <Check size={12} /> : <Copy size={12} />}
+                        {copiedKey === 'fallback-json'
+                          ? 'Copied JSON'
+                          : `Copy ${activeIdeSpec.configFileName}`}
+                      </button>
+                    </div>
+                  </div>
+                  <div className="sm-composer-bar sm-m0-mb8">
+                    <p className="sm-meta-text" style={{ margin: 0 }}>
+                      Enable <code>syncmind-mcp-server</code> once in{' '}
+                      <code>admin.atlassian.com</code> (
+                      <strong>Apps → Sites → [Your Site] → Connected apps</strong>).
+                    </p>
+                    <Tooltip
+                      content="Opens admin.atlassian.com in a new tab so you can enable SyncMind MCP tools once."
+                      align="end"
+                    >
+                      <button
+                        type="button"
+                        data-testid="admin-mcp-shortcut"
+                        className="sm-btn sm-btn-compact"
+                        onClick={() => {
+                          setMcpInteracted(true);
+                          setOnboardingStep(3);
+                          void handleOpenAdminMcp();
+                        }}
+                      >
+                        <ExternalLink size={12} /> Open Atlassian Admin MCP Settings
+                      </button>
+                    </Tooltip>
+                  </div>
+                  <p className="sm-meta-text sm-m0-mb8">
+                    Forge MCP Server Endpoint: <code>{MCP_ENDPOINT}</code>
+                  </p>
+                  {activeIdeSpec.cliCommand && (
+                    <pre className="sm-code sm-m0-mb8">{activeIdeSpec.cliCommand}</pre>
+                  )}
+                  <pre className="sm-code">{activeIdeSpec.configJson}</pre>
+                </div>
+
+                <div ref={onboardingStep3Ref} className="sm-card-sunken">
+                  <div className="sm-composer-bar">
+                    <div>
+                      <span className="sm-section-title">
+                        <span className="sm-onb-step-num">3</span> Copy Agent Rules
+                      </span>
+                      <div className="sm-subtitle">
+                        Teaches your IDE agent to run preflight, claim locks, save dead-ends, and
+                        submit AC proofs automatically.
+                      </div>
+                    </div>
+                    <div className="sm-actions">
+                      <Tooltip content="Copy the mandatory 5-step SyncMind protocol formatted for Cursor (.cursorrules).">
+                        <button
+                          type="button"
+                          data-testid="copy-rules-cursorrules"
+                          className="sm-btn sm-btn-compact"
+                          onClick={() => {
+                            setRulesCopied(true);
+                            setOnboardingStep(3);
+                            void copyText('rules-cursor', '.cursorrules template', cursorRulesText);
+                          }}
+                        >
+                          {copiedKey === 'rules-cursor' ? <Check size={12} /> : <Copy size={12} />}
+                          {copiedKey === 'rules-cursor'
+                            ? 'Copied .cursorrules'
+                            : 'Copy .cursorrules'}
+                        </button>
+                      </Tooltip>
+                      <Tooltip
+                        content="Copy the mandatory 5-step SyncMind protocol formatted for Claude Code (CLAUDE.md)."
+                        align="end"
+                      >
+                        <button
+                          type="button"
+                          data-testid="copy-rules-claudemd"
+                          className="sm-btn sm-btn-compact"
+                          onClick={() => {
+                            setRulesCopied(true);
+                            setOnboardingStep(3);
+                            void copyText('rules-claude', 'CLAUDE.md template', claudeMdText);
+                          }}
+                        >
+                          {copiedKey === 'rules-claude' ? <Check size={12} /> : <Copy size={12} />}
+                          {copiedKey === 'rules-claude' ? 'Copied CLAUDE.md' : 'Copy CLAUDE.md'}
+                        </button>
+                      </Tooltip>
+                    </div>
+                  </div>
+                  {clipboardFallback && (
+                    <div className="sm-mt-12" data-testid="clipboard-fallback-box">
+                      <div className="sm-card-title">
+                        <span>{clipboardFallback.label} (Select &amp; Copy)</span>
+                        <button
+                          type="button"
+                          className="sm-btn sm-btn-compact"
+                          onClick={() => setClipboardFallback(null)}
+                        >
+                          Dismiss
+                        </button>
+                      </div>
+                      <pre className="sm-code">{clipboardFallback.text}</pre>
+                    </div>
+                  )}
+                </div>
+              </div>
+            ) : (
+              <div className="sm-col-stack">
+                <div className="sm-composer-bar">
+                  <div className="sm-title-group" style={{ flexWrap: 'wrap' }}>
+                    <span className="sm-sandbox-safety-pill">
+                      <ShieldCheck size={12} aria-hidden="true" />
+                      Safe Sandbox · Read-Only
+                    </span>
+                    <span className="sm-meta-text">
+                      Simulated tickets only — never modifies your team&apos;s live space.
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    className="sm-btn sm-btn-compact"
+                    disabled={runningSandbox}
+                    onClick={() => void handleRunSandbox(true)}
+                  >
+                    {runningSandbox ? (
+                      <Loader2 size={12} className="sm-spin" aria-hidden="true" />
+                    ) : sandbox ? (
+                      <RotateCcw size={12} aria-hidden="true" />
+                    ) : (
+                      <Play size={12} aria-hidden="true" />
+                    )}
+                    {runningSandbox
+                      ? 'Loading…'
+                      : sandbox
+                        ? 'Restart Tour'
+                        : 'Run 4-Step Demo'}
+                  </button>
+                </div>
+
+                {runningSandbox && !sandbox ? (
+                  <div className="sm-empty-state">
+                    <Loader2 size={15} className="sm-spin" aria-hidden="true" />
+                    <span>Loading 4-step interactive walkthrough in safe sandbox…</span>
+                  </div>
+                ) : !sandbox ? (
+                  <div className="sm-col-stack">
+                    <div className="sm-demo-grid-2x2">
+                      <div className="sm-demo-step-card">
+                        <div className="sm-demo-step-head">
+                          <span className="sm-demo-step-badge">1</span>
+                          <strong>Shared Dead-End Memory &amp; Redaction</strong>
+                        </div>
+                        <div className="sm-subtitle">
+                          Cursor hits a failing Redis approach (saved permanently so nobody repeats
+                          it) while an accidental secret token is scrubbed before storage.
+                        </div>
+                      </div>
+                      <div className="sm-demo-step-card">
+                        <div className="sm-demo-step-head">
+                          <span className="sm-demo-step-badge">2</span>
+                          <strong>Conflict Guard &amp; Handoff</strong>
+                        </div>
+                        <div className="sm-subtitle">
+                          Claude Code is blocked from overwriting Cursor&apos;s active lock,
+                          inherits the dead-end guardrail, and detects a sibling conflict on{' '}
+                          <code>{demoProjectKey}-100</code>.
+                        </div>
+                      </div>
+                      <div className="sm-demo-step-card">
+                        <div className="sm-demo-step-head">
+                          <span className="sm-demo-step-badge">3</span>
+                          <strong>Mid-Flight Spec Guard &amp; Audit Proof</strong>
+                        </div>
+                        <div className="sm-subtitle">
+                          PM adds a new requirement and updates the linked Confluence spec
+                          mid-coding → stale assumptions are flagged → updated tests reach 100%
+                          verified.
+                        </div>
+                      </div>
+                      <div className="sm-demo-step-card">
+                        <div className="sm-demo-step-head">
+                          <span className="sm-demo-step-badge">4</span>
+                          <strong>Reopen Root-Cause Review</strong>
+                        </div>
+                        <div className="sm-subtitle">
+                          When the ticket reopens, SyncMind attributes causes across Spec Changes,
+                          Agent Handoffs, and Proof Gaps.
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="sm-col-stack">
+                    <div
+                      className="sm-drawer-tour-steps"
+                      role="tablist"
+                      aria-label="Interactive tour steps"
+                    >
+                      {sandbox.epochs.map((ep) => (
+                        <button
+                          key={ep.epoch}
+                          type="button"
+                          role="tab"
+                          aria-selected={activeEpoch === ep.epoch}
+                          className={`sm-drawer-tour-step ${
+                            activeEpoch === ep.epoch ? 'sm-drawer-tour-step-active' : ''
+                          }`}
+                          onClick={() => setActiveEpoch(ep.epoch)}
+                        >
+                          <div className="sm-composer-bar">
+                            <strong>Step {ep.epoch}</strong>
+                            <span className={verdictPillClass(ep.verdict)}>
+                              {getPlainVerdictLabel(ep.verdict)}
+                            </span>
+                          </div>
+                          <div className="sm-subtitle">
+                            {ep.title.replace(/^Epoch \d+ — /, '')}
+                          </div>
+                        </button>
+                      ))}
+                    </div>
+
+                    <AnimatePresence mode="wait" initial={false}>
+                      {currentEpoch && (
+                        <motion.div
+                          key={`tour-epoch-${currentEpoch.epoch}`}
+                          initial={{ opacity: 0, y: 4 }}
+                          animate={{ opacity: 1, y: 0 }}
+                          exit={{ opacity: 0, y: -4 }}
+                          transition={SMOOTH_TRANSITION}
+                          className="sm-col-stack"
+                        >
+                          <div className="sm-card-sunken">
+                            <div className="sm-card-title" style={{ flexWrap: 'wrap', gap: 8 }}>
+                              <div>
+                                <h3 className="sm-title" style={{ margin: 0 }}>
+                                  {currentEpoch.title.replace(/^Epoch /, 'Step ')}
+                                </h3>
+                                <p className="sm-subtitle" style={{ margin: '2px 0 0' }}>
+                                  {currentEpoch.subtitle} ·{' '}
+                                  <span className="sm-meta-text">Use ← / → keys to step</span>
+                                </p>
+                              </div>
+                              <div className="sm-actions">
+                                <span className="sm-pill sm-pill-blocked">
+                                  Dead-Ends: {currentEpoch.dead_end_count}
+                                </span>
+                                <span className="sm-pill sm-pill-purple">
+                                  Secrets Scrubbed: {currentEpoch.redaction_count}
+                                </span>
+                                <span className={verdictPillClass(currentEpoch.verdict)}>
+                                  {getPlainVerdictLabel(currentEpoch.verdict)} (
+                                  {currentEpoch.coverage_score}%)
+                                </span>
+                              </div>
+                            </div>
+
+                            {currentEpoch.collisions.length > 0 && (
+                              <div className="sm-banner sm-banner-error sm-m0-mb8">
+                                <ShieldAlert size={15} className="sm-banner-icon" />
+                                <span>
+                                  <strong>Sibling Ticket Conflict Detected:</strong>{' '}
+                                  {currentEpoch.collisions.map((c) => c.summary).join(' | ')}
+                                </span>
+                              </div>
+                            )}
+
+                            <div className="sm-col-stack">
+                              <div>
+                                <div className="sm-card-title">What Happened</div>
+                                <ul className="sm-list">
+                                  {currentEpoch.events.map((ev, i) => (
+                                    <li key={i} className="sm-list-item">
+                                      {ev}
+                                    </li>
+                                  ))}
+                                </ul>
+                              </div>
+
+                              <div>
+                                <div className="sm-card-title">Linked Tickets Map</div>
+                                <BlastRadiusSvg
+                                  centerKey={currentEpoch.state.issue_key}
+                                  centerLabel={currentEpoch.state.issue_summary}
+                                  verdict={currentEpoch.verdict}
+                                  neighbors={currentEpoch.state.neighbors}
+                                  collisions={currentEpoch.collisions}
+                                  onOpenIssue={(issueKey) =>
+                                    void handleHeatmapCardClick(issueKey, true)
+                                  }
+                                />
+                              </div>
+                            </div>
+                          </div>
+
+                          {currentEpoch.receipt && (
+                            <div className="sm-card-sunken">
+                              <div className="sm-card-title">
+                                <span className="sm-section-title">
+                                  <ShieldCheck size={14} /> Acceptance Criteria Verification
+                                </span>
+                                <span className={verdictPillClass(currentEpoch.receipt.verdict)}>
+                                  {getPlainVerdictLabel(currentEpoch.receipt.verdict)} (
+                                  {currentEpoch.receipt.coverage_score}%)
+                                </span>
+                              </div>
+                              <div className="sm-table-wrap">
+                                <table className="sm-table">
+                                  <thead>
+                                    <tr>
+                                      <th>AC</th>
+                                      <th>Requirement</th>
+                                      <th>Status</th>
+                                      <th>Conf.</th>
+                                      <th>Evidence Refs</th>
+                                    </tr>
+                                  </thead>
+                                  <tbody>
+                                    {currentEpoch.receipt.ac_matrix.map((row) => (
+                                      <tr key={row.ac_id}>
+                                        <td>
+                                          <strong>{row.ac_id}</strong>
+                                        </td>
+                                        <td>{row.requirement}</td>
+                                        <td>{row.status}</td>
+                                        <td>{Math.round(row.confidence * 100)}%</td>
+                                        <td>{row.evidence_refs.join(', ') || '—'}</td>
+                                      </tr>
+                                    ))}
+                                  </tbody>
+                                </table>
+                              </div>
+                            </div>
+                          )}
+
+                          {currentEpoch.autopsy && (
+                            <div className="sm-card-sunken">
+                              <div className="sm-card-title">
+                                <span>Reopen Root-Cause Review</span>
+                                <span className="sm-pill sm-pill-blocked">
+                                  {currentEpoch.autopsy.from_status} →{' '}
+                                  {currentEpoch.autopsy.to_status}
+                                </span>
+                              </div>
+                              <p className="sm-m0-mb8">
+                                <strong>Primary Cause:</strong>{' '}
+                                {currentEpoch.autopsy.primary_cause}
+                              </p>
+                              <div className="sm-grid-2">
+                                {currentEpoch.autopsy.lanes.map((lane) => (
+                                  <div key={lane.lane} className="sm-list-item">
+                                    <strong>{lane.lane}</strong> ({lane.severity})
+                                    <div className="sm-subtitle">{lane.findings.join(' ')}</div>
+                                  </div>
+                                ))}
+                              </div>
+                            </div>
+                          )}
+
+                          <details className="sm-card sm-details" data-testid="engine-details">
+                            <summary>
+                              <span className="sm-title-group">
+                                <SlidersHorizontal size={13} />
+                                <span>
+                                  Engine Details (Vector Clock, Token Compression &amp; Kernel
+                                  Telemetry)
+                                </span>
+                              </span>
+                              <ChevronDown size={14} />
+                            </summary>
+                            <p className="sm-meta-text">
+                              Vector Clock: (J:{currentEpoch.clock.J}, C:{currentEpoch.clock.C}, A:
+                              {currentEpoch.clock.A}) · Role: {currentEpoch.lens.role} · Format:{' '}
+                              {currentEpoch.lens.format.toUpperCase()} · Tokens:{' '}
+                              {currentEpoch.lens.raw_estimated_tokens} →{' '}
+                              {currentEpoch.lens.estimated_tokens} ({currentEpoch.lens.savings_pct}%
+                              saved
+                              {currentEpoch.lens.toon_savings_pct !== undefined
+                                ? `, TOON -${currentEpoch.lens.toon_savings_pct}%`
+                                : ''}
+                              ) · Reconciliation: Jaccard ≥ 0.72 + clause polarity guard
+                            </p>
+                            {currentEpoch.toon_preview && (
+                              <pre className="sm-code">{currentEpoch.toon_preview}</pre>
+                            )}
+                          </details>
+                        </motion.div>
+                      )}
+                    </AnimatePresence>
+
+                    <div className="sm-drawer-tour-footer">
+                      <button
+                        type="button"
+                        className="sm-btn sm-btn-compact"
+                        disabled={activeEpoch <= 1}
+                        onClick={() => setActiveEpoch((prev) => Math.max(1, prev - 1))}
+                      >
+                        <ArrowLeft size={12} aria-hidden="true" /> Prev
+                      </button>
+                      <span className="sm-meta-text">
+                        Step {activeEpoch} of {sandbox.epochs.length}
+                      </span>
+                      {activeEpoch < sandbox.epochs.length ? (
+                        <button
+                          type="button"
+                          className="sm-btn sm-btn-primary sm-btn-compact"
+                          onClick={() =>
+                            setActiveEpoch((prev) => Math.min(sandbox.epochs.length, prev + 1))
+                          }
+                        >
+                          Next <ArrowRight size={12} aria-hidden="true" />
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          data-testid="tour-connect-ide-cta"
+                          className="sm-btn sm-btn-primary sm-btn-compact"
+                          onClick={() => setDrawerMode('connect')}
+                        >
+                          Ready? Connect Your IDE <ArrowRight size={12} aria-hidden="true" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                <details className="sm-drawer-admin-tools">
+                  <summary>
+                    <span className="sm-title-group">
+                      <Database size={13} aria-hidden="true" />
+                      <span>Space Sample-Data Tools (Admins / Empty Spaces)</span>
+                    </span>
+                    <ChevronDown size={14} aria-hidden="true" />
+                  </summary>
+                  <div className="sm-col-stack">
+                    {liveIssues.length > 0 ? (
+                      <div className="sm-banner sm-banner-drift" style={{ marginBottom: 0 }}>
+                        <AlertTriangle size={14} className="sm-banner-icon" aria-hidden="true" />
+                        <span>
+                          Space <strong>{activeProjectKey}</strong> already has{' '}
+                          <strong>{liveIssues.length}</strong> live ticket(s). Seeding or resetting
+                          sample data writes to this space&apos;s Forge KVS storage.
+                        </span>
+                      </div>
+                    ) : (
+                      <p className="sm-meta-text" style={{ margin: 0 }}>
+                        Populate an empty space with two sample tickets (
+                        <code>{demoProjectKey}-100</code>, <code>{demoProjectKey}-101</code>) in
+                        Forge KVS, or remove seeded sample records later.
+                      </p>
+                    )}
+
+                    <div className="sm-actions">
+                      <Tooltip content="Seed two sample Jira records into Forge KVS for quick exploration.">
+                        <button
+                          type="button"
+                          className="sm-btn sm-btn-compact"
+                          disabled={seedingDemo || resettingDemo || !activeProjectKey}
+                          onClick={handleSeedDemo}
+                        >
+                          {seedingDemo && (
+                            <Loader2 size={12} className="sm-spin" aria-hidden="true" />
+                          )}
+                          {seedingDemo ? 'Seeding…' : 'Seed Sample Tickets'}
+                        </button>
+                      </Tooltip>
+                      <Tooltip content="Remove seeded demo records from Forge KVS." align="end">
+                        <button
+                          type="button"
+                          data-testid="reset-demo-btn"
+                          className="sm-btn sm-btn-compact"
+                          disabled={seedingDemo || resettingDemo || !activeProjectKey}
+                          onClick={() => setConfirmResetDemo(true)}
+                        >
+                          {resettingDemo ? (
+                            <Loader2 size={12} className="sm-spin" aria-hidden="true" />
+                          ) : (
+                            <RotateCcw size={12} aria-hidden="true" />
+                          )}
+                          {resettingDemo ? 'Resetting…' : 'Reset Demo'}
+                        </button>
+                      </Tooltip>
+                    </div>
+
+                    <AnimatePresence initial={false}>
+                      {confirmResetDemo && (
+                        <InlineConfirmBar
+                          key="confirm-reset-demo"
+                          tone="danger"
+                          testId="confirm-reset-demo"
+                          message="Reset demo tickets in this space? This clears sample data."
+                          confirmLabel={resettingDemo ? 'Resetting…' : 'Reset Demo'}
+                          cancelLabel="Cancel"
+                          busy={resettingDemo}
+                          onConfirm={() => void handleResetDemo()}
+                          onCancel={() => setConfirmResetDemo(false)}
+                        />
+                      )}
+                    </AnimatePresence>
+                  </div>
+                </details>
+              </div>
+            )}
+          </div>
+        </SlideOverDrawer>
+      )}
     </div>
   );
 };
