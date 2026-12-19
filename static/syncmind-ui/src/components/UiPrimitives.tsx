@@ -1,10 +1,27 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { token } from '@atlaskit/tokens';
-import { motion } from 'motion/react';
-import { Bot, Check, Code2, Cpu, Terminal, User } from 'lucide-react';
+import { AnimatePresence, motion, useReducedMotion } from 'motion/react';
+import {
+  AlertTriangle,
+  ArrowUp,
+  Bot,
+  Check,
+  CheckCircle2,
+  Code2,
+  Cpu,
+  Info,
+  Loader2,
+  Terminal,
+  User,
+  X,
+  XCircle
+} from 'lucide-react';
 import type { IdeTargetId } from '../utils/onboarding';
 
-interface TooltipProps {
+const TOOLTIP_OPEN_EVENT = 'sm-tooltip-open';
+
+export interface TooltipProps {
   content: string;
   children: React.ReactNode;
   placement?: 'top' | 'bottom';
@@ -17,13 +34,162 @@ export const Tooltip: React.FC<TooltipProps> = ({
   placement = 'top',
   align = 'center'
 }) => {
+  const tooltipId = useId();
+  const triggerRef = useRef<HTMLSpanElement | null>(null);
+  const bubbleRef = useRef<HTMLSpanElement | null>(null);
+  const [open, setOpen] = useState(false);
+  const [coords, setCoords] = useState<{ top: number; left: number; ready: boolean }>({
+    top: -9999,
+    left: -9999,
+    ready: false
+  });
+
+  const closeTooltip = useCallback(() => {
+    setOpen(false);
+    setCoords((prev) => (prev.ready ? { ...prev, ready: false } : prev));
+  }, []);
+
+  const openTooltip = useCallback(() => {
+    if (!content) return;
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent(TOOLTIP_OPEN_EVENT, { detail: tooltipId }));
+    }
+    setOpen(true);
+  }, [content, tooltipId]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onOtherOpen = (event: Event) => {
+      const custom = event as CustomEvent<string>;
+      if (custom.detail !== tooltipId) {
+        closeTooltip();
+      }
+    };
+    window.addEventListener(TOOLTIP_OPEN_EVENT, onOtherOpen);
+    return () => {
+      window.removeEventListener(TOOLTIP_OPEN_EVENT, onOtherOpen);
+    };
+  }, [tooltipId, closeTooltip]);
+
+  useEffect(() => {
+    if (!open || typeof window === 'undefined') return;
+    const onScrollOrResize = () => closeTooltip();
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        closeTooltip();
+      }
+    };
+    window.addEventListener('scroll', onScrollOrResize, true);
+    window.addEventListener('resize', onScrollOrResize);
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('scroll', onScrollOrResize, true);
+      window.removeEventListener('resize', onScrollOrResize);
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [open, closeTooltip]);
+
+  useLayoutEffect(() => {
+    if (!open || typeof window === 'undefined') return;
+    const triggerEl = triggerRef.current;
+    const bubbleEl = bubbleRef.current;
+    if (!triggerEl || !bubbleEl) return;
+
+    const triggerRect = triggerEl.getBoundingClientRect();
+    const bubbleRect = bubbleEl.getBoundingClientRect();
+    const bubbleW = bubbleRect.width;
+    const bubbleH = bubbleRect.height;
+    const viewportW = window.innerWidth;
+    const viewportH = window.innerHeight;
+    const gap = 8;
+    const margin = 8;
+
+    let resolvedPlacement: 'top' | 'bottom' = placement;
+    if (placement === 'top' && triggerRect.top < bubbleH + 12) {
+      if (
+        triggerRect.bottom + bubbleH + 12 <= viewportH ||
+        viewportH - triggerRect.bottom > triggerRect.top
+      ) {
+        resolvedPlacement = 'bottom';
+      }
+    } else if (placement === 'bottom' && triggerRect.bottom + bubbleH + 12 > viewportH) {
+      if (
+        triggerRect.top >= bubbleH + 12 ||
+        triggerRect.top > viewportH - triggerRect.bottom
+      ) {
+        resolvedPlacement = 'top';
+      }
+    }
+
+    const rawTop =
+      resolvedPlacement === 'top'
+        ? triggerRect.top - bubbleH - gap
+        : triggerRect.bottom + gap;
+    const maxTop = Math.max(margin, viewportH - bubbleH - margin);
+    const top = Math.max(margin, Math.min(rawTop, maxTop));
+
+    let rawLeft: number;
+    if (align === 'start') {
+      rawLeft = triggerRect.left;
+    } else if (align === 'end') {
+      rawLeft = triggerRect.right - bubbleW;
+    } else {
+      rawLeft = triggerRect.left + triggerRect.width / 2 - bubbleW / 2;
+    }
+    const maxLeft = Math.max(margin, viewportW - bubbleW - margin);
+    const left = Math.max(margin, Math.min(rawLeft, maxLeft));
+
+    setCoords({ top, left, ready: true });
+  }, [open, placement, align, content]);
+
+  const handleFocus = useCallback(
+    (event: React.FocusEvent<HTMLSpanElement>) => {
+      try {
+        const target = event.target as Element | null;
+        if (target && typeof target.matches === 'function' && target.matches(':focus-visible')) {
+          openTooltip();
+        }
+      } catch {
+        // Ignore environments that do not support :focus-visible
+      }
+    },
+    [openTooltip]
+  );
+
   if (!content) return <>{children}</>;
+
   return (
-    <span className={`sm-tip sm-tip-${placement} sm-tip-align-${align}`}>
+    <span
+      ref={triggerRef}
+      className="sm-tip"
+      aria-describedby={open ? tooltipId : undefined}
+      onMouseEnter={openTooltip}
+      onMouseLeave={closeTooltip}
+      onPointerDown={closeTooltip}
+      onClick={closeTooltip}
+      onFocus={handleFocus}
+      onBlur={closeTooltip}
+    >
       {children}
-      <span role="tooltip" className="sm-tip-bubble">
-        {content}
-      </span>
+      {open &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <span
+            ref={bubbleRef}
+            id={tooltipId}
+            role="tooltip"
+            className="sm-tip-portal"
+            style={{
+              top: coords.top,
+              left: coords.left,
+              visibility: coords.ready ? 'visible' : 'hidden',
+              opacity: coords.ready ? 1 : 0
+            }}
+          >
+            {content}
+          </span>,
+          document.body
+        )}
     </span>
   );
 };
@@ -214,3 +380,535 @@ export function useCopiedKey(timeoutMs = 1800) {
 
   return { copiedKey, markCopied };
 }
+
+export interface SkeletonBlockProps {
+  width?: string | number;
+  height?: number;
+  className?: string;
+}
+
+export const SkeletonBlock: React.FC<SkeletonBlockProps> = ({
+  width = '100%',
+  height = 14,
+  className = ''
+}) => (
+  <span
+    aria-hidden="true"
+    className={`sm-skeleton ${className}`.trim()}
+    style={{ width, height }}
+  />
+);
+
+export interface LoadingSkeletonViewProps {
+  variant?: 'panel' | 'control-plane';
+}
+
+export const LoadingSkeletonView: React.FC<LoadingSkeletonViewProps> = ({ variant = 'panel' }) => {
+  if (variant === 'control-plane') {
+    return (
+      <div className="sm-shell" role="status" aria-busy="true" aria-label="Loading SyncMind Control Plane">
+        <div className="sm-header">
+          <div className="sm-header-brand">
+            <SkeletonBlock width={220} height={18} />
+            <SkeletonBlock width={310} height={12} />
+          </div>
+          <div className="sm-header-controls">
+            <SkeletonBlock width={132} height={28} />
+            <SkeletonBlock width={124} height={28} />
+            <SkeletonBlock width={32} height={28} />
+          </div>
+        </div>
+
+        <div className="sm-skeleton-card sm-mb-12">
+          <SkeletonBlock width="48%" height={13} />
+          <SkeletonBlock width="76%" height={11} />
+        </div>
+
+        <div className="sm-kpi-ribbon">
+          {[0, 1, 2, 3].map((i) => (
+            <div key={i} className="sm-kpi-cell">
+              <SkeletonBlock width="68%" height={11} />
+              <SkeletonBlock width={54} height={24} />
+              <SkeletonBlock width="52%" height={10} />
+            </div>
+          ))}
+        </div>
+
+        <div className="sm-grid-2">
+          {[0, 1].map((i) => (
+            <div key={i} className="sm-skeleton-card">
+              <SkeletonBlock width="45%" height={14} />
+              <SkeletonBlock className="sm-skeleton-line" />
+              <SkeletonBlock width="84%" height={12} />
+              <SkeletonBlock width="66%" height={12} />
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="sm-shell" role="status" aria-busy="true" aria-label="Loading SyncMind Issue Panel">
+      <div className="sm-header">
+        <div className="sm-header-brand">
+          <SkeletonBlock width={180} height={18} />
+          <SkeletonBlock width={250} height={12} />
+        </div>
+        <div className="sm-header-controls">
+          <SkeletonBlock width={116} height={28} />
+          <SkeletonBlock width={120} height={28} />
+        </div>
+      </div>
+
+      <div className="sm-hero-strip">
+        {[0, 1, 2].map((i) => (
+          <div key={i} className="sm-hero-cell">
+            <SkeletonBlock width="58%" height={13} />
+            <SkeletonBlock width="90%" height={11} />
+            <SkeletonBlock width="64%" height={11} />
+          </div>
+        ))}
+      </div>
+
+      <div className="sm-skeleton-card sm-mb-12">
+        <SkeletonBlock width="42%" height={13} />
+        <SkeletonBlock width="78%" height={11} />
+      </div>
+
+      <div className="sm-workspace-grid">
+        <div className="sm-skeleton-card">
+          <SkeletonBlock width="50%" height={14} />
+          <SkeletonBlock className="sm-skeleton-line" />
+          <SkeletonBlock width="88%" height={12} />
+          <SkeletonBlock width="72%" height={12} />
+        </div>
+        <div className="sm-skeleton-card">
+          <SkeletonBlock width="56%" height={14} />
+          <SkeletonBlock width="100%" height={112} />
+        </div>
+      </div>
+    </div>
+  );
+};
+
+export interface BannerCloseButtonProps {
+  onClick: () => void;
+  label?: string;
+}
+
+export const BannerCloseButton: React.FC<BannerCloseButtonProps> = ({
+  onClick,
+  label = 'Dismiss notice'
+}) => (
+  <button
+    type="button"
+    className="sm-banner-close"
+    onClick={onClick}
+    aria-label={label}
+    title={label}
+  >
+    <X size={14} strokeWidth={2} aria-hidden="true" />
+  </button>
+);
+
+export interface DismissibleBannerProps {
+  tone: 'info' | 'error' | 'drift' | 'pass';
+  onDismiss?: () => void;
+  children: React.ReactNode;
+  testId?: string;
+  className?: string;
+}
+
+export const DismissibleBanner: React.FC<DismissibleBannerProps> = ({
+  tone,
+  onDismiss,
+  children,
+  testId,
+  className = ''
+}) => {
+  const Icon =
+    tone === 'error'
+      ? XCircle
+      : tone === 'drift'
+        ? AlertTriangle
+        : tone === 'pass'
+          ? CheckCircle2
+          : Info;
+
+  return (
+    <div
+      data-testid={testId}
+      role={tone === 'error' ? 'alert' : 'status'}
+      className={`sm-banner sm-banner-${tone} ${className}`.trim()}
+    >
+      <Icon size={15} className="sm-banner-icon" aria-hidden="true" />
+      <div className="sm-banner-body">{children}</div>
+      {onDismiss && <BannerCloseButton onClick={onDismiss} />}
+    </div>
+  );
+};
+
+export type ToastTone = 'success' | 'info' | 'warning' | 'error';
+
+export interface ToastItem {
+  id: string;
+  tone: ToastTone;
+  message: string;
+  durationMs?: number;
+}
+
+export function useToastQueue(): {
+  toasts: ToastItem[];
+  pushToast: (tone: ToastTone, message: string, durationMs?: number) => void;
+  dismissToast: (id: string) => void;
+} {
+  const [toasts, setToasts] = useState<ToastItem[]>([]);
+  const seqRef = useRef(0);
+
+  const dismissToast = useCallback((id: string) => {
+    setToasts((prev) => prev.filter((item) => item.id !== id));
+  }, []);
+
+  const pushToast = useCallback((tone: ToastTone, message: string, durationMs?: number) => {
+    seqRef.current += 1;
+    const id = `sm-toast-${Date.now()}-${seqRef.current}`;
+    const next: ToastItem = { id, tone, message, durationMs };
+    setToasts((prev) => [...prev.slice(-3), next]);
+  }, []);
+
+  return { toasts, pushToast, dismissToast };
+}
+
+const ToastCard: React.FC<{
+  toast: ToastItem;
+  onDismiss: (id: string) => void;
+}> = ({ toast, onDismiss }) => {
+  const duration = toast.durationMs ?? 4200;
+  const remainingRef = useRef<number>(duration);
+  const startedAtRef = useRef<number>(0);
+  const timerRef = useRef<number | null>(null);
+
+  const clearTimer = useCallback(() => {
+    if (timerRef.current !== null && typeof window !== 'undefined') {
+      window.clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+  }, []);
+
+  const startTimer = useCallback(() => {
+    if (duration <= 0 || typeof window === 'undefined') return;
+    clearTimer();
+    startedAtRef.current = Date.now();
+    timerRef.current = window.setTimeout(() => {
+      timerRef.current = null;
+      onDismiss(toast.id);
+    }, Math.max(400, remainingRef.current));
+  }, [clearTimer, duration, onDismiss, toast.id]);
+
+  const pauseTimer = useCallback(() => {
+    if (timerRef.current === null) return;
+    clearTimer();
+    const elapsed = Date.now() - startedAtRef.current;
+    remainingRef.current = Math.max(400, remainingRef.current - elapsed);
+  }, [clearTimer]);
+
+  useEffect(() => {
+    remainingRef.current = duration;
+    startTimer();
+    return () => {
+      clearTimer();
+    };
+  }, [duration, startTimer, clearTimer]);
+
+  const Icon =
+    toast.tone === 'success'
+      ? CheckCircle2
+      : toast.tone === 'warning'
+        ? AlertTriangle
+        : toast.tone === 'error'
+          ? XCircle
+          : Info;
+
+  return (
+    <motion.div
+      layout
+      role={toast.tone === 'error' ? 'alert' : 'status'}
+      data-testid={`toast-${toast.tone}`}
+      className={`sm-toast sm-toast-${toast.tone}`}
+      initial={{ opacity: 0, y: -10, scale: 0.97 }}
+      animate={{ opacity: 1, y: 0, scale: 1 }}
+      exit={{ opacity: 0, x: 24, scale: 0.96 }}
+      transition={{ duration: 0.16, ease: [0.2, 0, 0, 1] }}
+      onMouseEnter={pauseTimer}
+      onMouseLeave={startTimer}
+      onFocus={pauseTimer}
+      onBlur={startTimer}
+    >
+      <Icon size={16} className="sm-toast-icon" aria-hidden="true" />
+      <span className="sm-toast-message">{toast.message}</span>
+      <button
+        type="button"
+        className="sm-toast-close"
+        onClick={() => onDismiss(toast.id)}
+        aria-label="Dismiss notification"
+        title="Dismiss notification"
+      >
+        <X size={14} strokeWidth={2} aria-hidden="true" />
+      </button>
+    </motion.div>
+  );
+};
+
+export interface ToastStackProps {
+  toasts: ToastItem[];
+  onDismiss: (id: string) => void;
+}
+
+export const ToastStack: React.FC<ToastStackProps> = ({ toasts, onDismiss }) => {
+  if (typeof document === 'undefined') return null;
+  return createPortal(
+    <div
+      className="sm-toast-stack"
+      role="region"
+      aria-label="Notifications"
+      aria-live="polite"
+      aria-atomic="false"
+      data-testid="toast-stack"
+    >
+      <AnimatePresence initial={false}>
+        {toasts.map((toast) => (
+          <ToastCard key={toast.id} toast={toast} onDismiss={onDismiss} />
+        ))}
+      </AnimatePresence>
+    </div>,
+    document.body
+  );
+};
+
+export interface InlineConfirmBarProps {
+  tone?: 'warning' | 'danger';
+  message: string;
+  confirmLabel?: string;
+  cancelLabel?: string;
+  busy?: boolean;
+  onConfirm: () => void;
+  onCancel: () => void;
+  testId?: string;
+}
+
+export const InlineConfirmBar: React.FC<InlineConfirmBarProps> = ({
+  tone = 'warning',
+  message,
+  confirmLabel = 'Confirm',
+  cancelLabel = 'Cancel',
+  busy = false,
+  onConfirm,
+  onCancel,
+  testId
+}) => (
+  <motion.div
+    data-testid={testId}
+    role={tone === 'danger' ? 'alert' : 'status'}
+    className={`sm-confirm-bar sm-confirm-bar-${tone}`}
+    initial={{ opacity: 0, y: -4 }}
+    animate={{ opacity: 1, y: 0 }}
+    exit={{ opacity: 0, y: -4 }}
+    transition={{ duration: 0.14, ease: [0.2, 0, 0, 1] }}
+  >
+    <span className="sm-confirm-message">
+      <AlertTriangle size={15} aria-hidden="true" />
+      <span>{message}</span>
+    </span>
+    <span className="sm-confirm-actions">
+      <button
+        type="button"
+        className="sm-btn sm-btn-compact"
+        disabled={busy}
+        onClick={onCancel}
+      >
+        {cancelLabel}
+      </button>
+      <button
+        type="button"
+        className={
+          tone === 'danger'
+            ? 'sm-btn sm-btn-compact sm-btn-danger'
+            : 'sm-btn sm-btn-compact sm-btn-primary'
+        }
+        disabled={busy}
+        onClick={onConfirm}
+      >
+        {busy && <Loader2 size={13} className="sm-spin" aria-hidden="true" />}
+        {confirmLabel}
+      </button>
+    </span>
+  </motion.div>
+);
+
+export interface BackToTopButtonProps {
+  threshold?: number;
+}
+
+export const BackToTopButton: React.FC<BackToTopButtonProps> = ({ threshold = 360 }) => {
+  const [visible, setVisible] = useState(false);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const handleScroll = () => {
+      setVisible(window.scrollY > threshold);
+    };
+    handleScroll();
+    window.addEventListener('scroll', handleScroll, { passive: true });
+    return () => {
+      window.removeEventListener('scroll', handleScroll);
+    };
+  }, [threshold]);
+
+  const scrollToTop = useCallback(() => {
+    if (typeof window === 'undefined') return;
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }, []);
+
+  return (
+    <AnimatePresence>
+      {visible && (
+        <motion.button
+          type="button"
+          className="sm-back-to-top"
+          data-testid="back-to-top-btn"
+          aria-label="Back to top"
+          onClick={scrollToTop}
+          initial={{ opacity: 0, y: 10 }}
+          animate={{ opacity: 1, y: 0 }}
+          exit={{ opacity: 0, y: 10 }}
+          transition={{ duration: 0.15, ease: [0.2, 0, 0, 1] }}
+        >
+          <ArrowUp size={14} strokeWidth={2.2} aria-hidden="true" />
+          Top
+        </motion.button>
+      )}
+    </AnimatePresence>
+  );
+};
+
+export interface SlideOverDrawerProps {
+  open: boolean;
+  title: React.ReactNode;
+  subtitle?: React.ReactNode;
+  headerActions?: React.ReactNode;
+  onClose: () => void;
+  testId?: string;
+  width?: number;
+  children: React.ReactNode;
+}
+
+export const SlideOverDrawer: React.FC<SlideOverDrawerProps> = ({
+  open,
+  title,
+  subtitle,
+  headerActions,
+  onClose,
+  testId,
+  width = 540,
+  children
+}) => {
+  const titleId = useId();
+  const prefersReducedMotion = useReducedMotion();
+  const onCloseRef = useRef(onClose);
+  const panelRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  }, [onClose]);
+
+  useEffect(() => {
+    if (!open || typeof window === 'undefined' || typeof document === 'undefined') return;
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.stopPropagation();
+        onCloseRef.current();
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.body.style.overflow = previousOverflow;
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [open]);
+
+  useEffect(() => {
+    if (!open || typeof document === 'undefined') return;
+    if (panelRef.current && !panelRef.current.contains(document.activeElement)) {
+      panelRef.current.focus({ preventScroll: true });
+    }
+  }, [open]);
+
+  if (typeof document === 'undefined') return null;
+
+  const duration = prefersReducedMotion ? 0.01 : 0.15;
+  const panelWidthStyle = width ? { width: `min(${width}px, 100vw)` } : undefined;
+
+  return createPortal(
+    <AnimatePresence>
+      {open && (
+        <motion.div
+          key="sm-drawer-backdrop"
+          className="sm-drawer-backdrop"
+          data-testid={testId ? `${testId}-backdrop` : undefined}
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration, ease: [0.2, 0, 0, 1] }}
+          onClick={(event) => {
+            if (event.target === event.currentTarget) {
+              onCloseRef.current();
+            }
+          }}
+        >
+          <motion.div
+            ref={panelRef}
+            tabIndex={-1}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby={titleId}
+            data-testid={testId}
+            className="sm-drawer-panel"
+            style={panelWidthStyle}
+            initial={prefersReducedMotion ? { opacity: 0 } : { x: '100%' }}
+            animate={prefersReducedMotion ? { opacity: 1 } : { x: 0 }}
+            exit={prefersReducedMotion ? { opacity: 0 } : { x: '100%' }}
+            transition={{ duration, ease: [0.2, 0, 0, 1] }}
+          >
+            <div className="sm-drawer-header">
+              <div className="sm-drawer-title-wrap">
+                <h2 id={titleId} className="sm-drawer-title">
+                  {title}
+                </h2>
+                {subtitle && <div className="sm-drawer-subtitle">{subtitle}</div>}
+              </div>
+              <div className="sm-drawer-header-actions">
+                {headerActions}
+                <button
+                  type="button"
+                  className="sm-drawer-close"
+                  aria-label="Close drawer"
+                  title="Close drawer"
+                  onClick={() => onCloseRef.current()}
+                >
+                  <X size={16} strokeWidth={2} aria-hidden="true" />
+                </button>
+              </div>
+            </div>
+            <div className="sm-drawer-body">{children}</div>
+          </motion.div>
+        </motion.div>
+      )}
+    </AnimatePresence>,
+    document.body
+  );
+};
