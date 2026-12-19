@@ -56,18 +56,22 @@ import {
   CopiedPill,
   IdeGlyph,
   InlineConfirmBar,
+  Keycap,
   LoadingSkeletonView,
+  SPRING_SOFT,
+  SPRING_TACTILE,
   SlideOverDrawer,
+  StatusPill,
   SyncMindMark,
   ToastStack,
   Tooltip,
+  type StatusPillTone,
   useCopiedKey,
   useToastQueue
 } from './UiPrimitives';
 
 const MCP_ENDPOINT = 'https://mcp.atlassian.com/forge/e92f7179-53ac-43b6-b9e4-09f1a379474c';
 const WELCOME_DISMISSED_STORAGE_KEY = 'syncmind-welcome-dismissed';
-const SMOOTH_TRANSITION = { duration: 0.15, ease: [0.22, 1, 0.36, 1] as const };
 
 interface AccessibleProject {
   id?: string;
@@ -112,11 +116,11 @@ function heatClass(verdict: string | null, reopenCount: number, deadEnds: number
   return 'sm-heat-cell sm-heat-btn sm-heat-low';
 }
 
-function verdictPillClass(verdict?: string | null): string {
-  if (verdict === 'PASS') return 'sm-pill sm-pill-pass';
-  if (verdict === 'DRIFT') return 'sm-pill sm-pill-drift';
-  if (verdict === 'BLOCKED') return 'sm-pill sm-pill-blocked';
-  return 'sm-pill sm-pill-neutral';
+function verdictTone(verdict?: string | null): StatusPillTone {
+  if (verdict === 'PASS') return 'pass';
+  if (verdict === 'DRIFT') return 'drift';
+  if (verdict === 'BLOCKED') return 'blocked';
+  return 'neutral';
 }
 
 export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
@@ -773,12 +777,11 @@ export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
               <button
                 type="button"
                 data-testid="open-tour-btn"
-                className="sm-btn sm-btn-compact sm-btn-subtle"
+                className="sm-btn sm-btn-subtle sm-btn-icon"
                 aria-label="Take 30-second Safe Tour"
-                style={{ padding: '6px 8px' }}
                 onClick={openTourDrawer}
               >
-                <HelpCircle size={14} strokeWidth={2} aria-hidden="true" />
+                <HelpCircle size={15} strokeWidth={2} aria-hidden="true" />
               </button>
             </Tooltip>
 
@@ -790,10 +793,9 @@ export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
             >
               <button
                 type="button"
-                className="sm-btn sm-btn-compact sm-btn-subtle"
+                className="sm-btn sm-btn-subtle sm-btn-icon"
                 aria-label="Refresh space metrics"
                 disabled={loadingDash}
-                style={{ padding: '6px 8px' }}
                 onClick={() =>
                   activeProjectKey ? void loadDashboard(activeProjectKey) : void discoverProjects()
                 }
@@ -818,12 +820,15 @@ export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
               initial={{ opacity: 0, y: -4 }}
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: -4 }}
-              transition={SMOOTH_TRANSITION}
+              transition={SPRING_SOFT}
             >
               <div className="sm-welcome-strip-text">
-                First time on <strong>{activeProjectKey || 'SyncMind'}</strong>? Take a{' '}
-                <strong>30-second read-only tour</strong> to see how SyncMind works without
-                touching team tickets.
+                <span className="sm-status-dot sm-status-dot-brand" aria-hidden="true" />
+                <span>
+                  First time on <strong>{activeProjectKey || 'SyncMind'}</strong>? Take a{' '}
+                  <strong>30-second read-only tour</strong> to see how SyncMind works without
+                  touching team tickets.
+                </span>
               </div>
               <div className="sm-welcome-strip-actions">
                 <button
@@ -880,7 +885,7 @@ export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
               initial={{ opacity: 0, y: -4 }}
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: -4 }}
-              transition={SMOOTH_TRANSITION}
+              transition={SPRING_SOFT}
               className="sm-error-card"
             >
               <div className="sm-error-card-head">
@@ -918,7 +923,7 @@ export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
           <div className="sm-card sm-card-white sm-mb-12">
             <div className="sm-card-title">
               <span>Welcome to SyncMind Control Plane</span>
-              <span className="sm-pill sm-pill-brand">Cold-Start Ready</span>
+              <StatusPill tone="brand">Cold-Start Ready</StatusPill>
             </div>
             <div className="sm-composer-bar">
               <p className="sm-subtitle" style={{ margin: 0 }}>
@@ -937,7 +942,7 @@ export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
         )}
       </header>
 
-      {/* Tier 2: At-a-Glance Health Strip (Status Banner + 4 Clickable KPI Tiles) */}
+      {/* Tier 2: At-a-Glance Health Strip (Status Banner + 4 Tactile KPI Tiles) */}
       <section className="sm-zone" aria-label="At-a-Glance Health">
         <div
           data-testid="clarity-status-banner"
@@ -950,11 +955,11 @@ export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
           }`}
         >
           {clarityBanner.tone === 'pass' ? (
-            <CheckCircle2 size={15} className="sm-banner-icon" />
+            <CheckCircle2 size={15} className="sm-banner-icon" aria-hidden="true" />
           ) : clarityBanner.tone === 'drift' ? (
-            <AlertTriangle size={15} className="sm-banner-icon" />
+            <AlertTriangle size={15} className="sm-banner-icon" aria-hidden="true" />
           ) : (
-            <Info size={15} className="sm-banner-icon" />
+            <Info size={15} className="sm-banner-icon" aria-hidden="true" />
           )}
           <div className="sm-banner-body">
             <strong>{clarityBanner.headline}</strong>
@@ -971,10 +976,13 @@ export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
             onClick={() => handleKpiSelect('all')}
           >
             <div className="sm-kpi-head">
-              <span>Tracked Tickets</span>
+              <span className="sm-kpi-label">
+                <span className="sm-status-dot sm-status-dot-brand" aria-hidden="true" />
+                <span>Tracked Tickets</span>
+              </span>
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
                 {isAllKpiActive && <span className="sm-kpi-filter-tag">Filtering</span>}
-                <Database size={13} />
+                <Database size={13} aria-hidden="true" />
               </span>
             </div>
             <div className="sm-kpi-value">{totalIssuesCount}</div>
@@ -998,10 +1006,18 @@ export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
             onClick={() => handleKpiSelect('locked')}
           >
             <div className="sm-kpi-head">
-              <span data-testid="clarity-lock-heading">Who Is Working Now</span>
+              <span className="sm-kpi-label">
+                <span
+                  className={`sm-status-dot ${
+                    activeLeasesCount > 0 ? 'sm-status-dot-live' : 'sm-status-dot-idle'
+                  }`}
+                  aria-hidden="true"
+                />
+                <span data-testid="clarity-lock-heading">Who Is Working Now</span>
+              </span>
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
                 {isLockedKpiActive && <span className="sm-kpi-filter-tag">Filtering</span>}
-                <Lock size={13} />
+                <Lock size={13} aria-hidden="true" />
               </span>
             </div>
             <div className="sm-kpi-value">{activeLeasesCount}</div>
@@ -1022,10 +1038,18 @@ export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
             onClick={() => handleKpiSelect('dead-ends')}
           >
             <div className="sm-kpi-head">
-              <span data-testid="clarity-dead-ends-heading">Known Dead-Ends to Avoid</span>
+              <span className="sm-kpi-label">
+                <span
+                  className={`sm-status-dot ${
+                    totalDeadEndsCount > 0 ? 'sm-status-dot-warn' : 'sm-status-dot-idle'
+                  }`}
+                  aria-hidden="true"
+                />
+                <span data-testid="clarity-dead-ends-heading">Known Dead-Ends to Avoid</span>
+              </span>
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
                 {isDeadEndsKpiActive && <span className="sm-kpi-filter-tag">Filtering</span>}
-                <Ban size={13} />
+                <Ban size={13} aria-hidden="true" />
               </span>
             </div>
             <div className="sm-kpi-value">{totalDeadEndsCount}</div>
@@ -1046,10 +1070,24 @@ export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
             onClick={() => handleKpiSelect('alerts')}
           >
             <div className="sm-kpi-head">
-              <span data-testid="clarity-checklist-heading">Acceptance Criteria Alerts</span>
+              <span className="sm-kpi-label">
+                <span
+                  className={`sm-status-dot ${
+                    acAlertsCount > 0
+                      ? alertsKpiTone === 'sm-kpi-tone-warn'
+                        ? 'sm-status-dot-warn'
+                        : 'sm-status-dot-danger'
+                      : totalIssuesCount > 0
+                        ? 'sm-status-dot-live'
+                        : 'sm-status-dot-idle'
+                  }`}
+                  aria-hidden="true"
+                />
+                <span data-testid="clarity-checklist-heading">Acceptance Criteria Alerts</span>
+              </span>
               <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
                 {isAlertsKpiActive && <span className="sm-kpi-filter-tag">Filtering</span>}
-                <ShieldAlert size={13} />
+                <ShieldAlert size={13} aria-hidden="true" />
               </span>
             </div>
             <div className="sm-kpi-value">{acAlertsCount}</div>
@@ -1058,41 +1096,51 @@ export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
         </div>
       </section>
 
-      {/* Tier 3: Primary Workspace (Pure 2-Tab Live Workspace) */}
+      {/* Tier 3: Primary Workspace (Tactile Segmented Control) */}
       <section className="sm-zone" aria-label="Workspace">
-        <div className="sm-tabs sm-tabs-sticky" role="tablist" aria-label="Workspace views">
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === 'health'}
-            className={`sm-tab ${tab === 'health' ? 'sm-tab-active' : ''}`}
-            onClick={() => selectTab('health')}
-          >
-            <LayoutGrid size={13} />
-            <span>Project Risk Heatmap</span>
-            <span
-              className={`sm-tab-count ${heatmapCounts.alerts > 0 ? 'sm-tab-count-alert' : ''}`}
+        <div className="sm-tabs-sticky-wrap">
+          <div className="sm-tabs" role="tablist" aria-label="Workspace views">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === 'health'}
+              className={`sm-tab ${tab === 'health' ? 'sm-tab-active' : ''}`}
+              onClick={() => selectTab('health')}
             >
-              {heatmapIssues.length}
-            </span>
-            {tab === 'health' && (
-              <motion.span layoutId="sm-cp-tab-indicator" className="sm-tab-indicator" />
-            )}
-          </button>
+              {tab === 'health' && (
+                <motion.span
+                  layoutId="sm-cp-tab-indicator"
+                  className="sm-tab-indicator"
+                  transition={SPRING_TACTILE}
+                />
+              )}
+              <LayoutGrid size={13} aria-hidden="true" />
+              <span>Project Risk Heatmap</span>
+              <span
+                className={`sm-tab-count ${heatmapCounts.alerts > 0 ? 'sm-tab-count-alert' : ''}`}
+              >
+                {heatmapIssues.length}
+              </span>
+            </button>
 
-          <button
-            type="button"
-            role="tab"
-            aria-selected={tab === 'graph'}
-            className={`sm-tab ${tab === 'graph' ? 'sm-tab-active' : ''}`}
-            onClick={() => selectTab('graph')}
-          >
-            <GitBranch size={13} />
-            Linked Tickets Map
-            {tab === 'graph' && (
-              <motion.span layoutId="sm-cp-tab-indicator" className="sm-tab-indicator" />
-            )}
-          </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={tab === 'graph'}
+              className={`sm-tab ${tab === 'graph' ? 'sm-tab-active' : ''}`}
+              onClick={() => selectTab('graph')}
+            >
+              {tab === 'graph' && (
+                <motion.span
+                  layoutId="sm-cp-tab-indicator"
+                  className="sm-tab-indicator"
+                  transition={SPRING_TACTILE}
+                />
+              )}
+              <GitBranch size={13} aria-hidden="true" />
+              <span>Linked Tickets Map</span>
+            </button>
+          </div>
         </div>
 
         <AnimatePresence mode="wait" initial={false}>
@@ -1102,17 +1150,15 @@ export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
               initial={{ opacity: 0, y: 4 }}
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: -4 }}
-              transition={SMOOTH_TRANSITION}
+              transition={SPRING_SOFT}
               className="sm-card sm-card-white"
             >
               <div className="sm-card-title">
                 <div className="sm-title-group">
                   <span className="sm-section-title">
-                    <LayoutGrid size={14} /> Project Risk Heatmap
+                    <LayoutGrid size={14} aria-hidden="true" /> Project Risk Heatmap
                   </span>
-                  {isSandboxPreviewMode && (
-                    <span className="sm-pill sm-pill-purple">DEMO PREVIEW</span>
-                  )}
+                  {isSandboxPreviewMode && <StatusPill tone="purple">Demo Preview</StatusPill>}
                   <span className="sm-meta-text">
                     {isHeatmapFiltered
                       ? `Showing ${filteredHeatmapIssues.length} of ${heatmapIssues.length} ticket(s)`
@@ -1130,10 +1176,11 @@ export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
                       type="search"
                       className="sm-search-input"
                       aria-label="Filter tickets by key or summary"
-                      placeholder="Filter by key or summary (press /)..."
+                      placeholder="Filter by key or summary..."
                       value={heatmapQuery}
                       onChange={(e) => setHeatmapQuery(e.target.value)}
                     />
+                    {!heatmapQuery && <Keycap className="sm-search-kbd">/</Keycap>}
                   </div>
 
                   <div
@@ -1298,17 +1345,20 @@ export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
                     >
                       <div className="sm-composer-bar">
                         <div className="sm-title-group">
-                          <strong>{iss.issue_key}</strong>
-                          <span className={verdictPillClass(iss.last_verdict)}>
+                          <span className="sm-key-badge">{iss.issue_key}</span>
+                          <StatusPill tone={verdictTone(iss.last_verdict)}>
                             {getPlainVerdictLabel(iss.last_verdict)}
-                          </span>
+                          </StatusPill>
                         </div>
                         {!isSandboxPreviewMode ? (
                           <span
                             className="sm-meta-text"
-                            style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}
+                            style={{ display: 'inline-flex', alignItems: 'center', gap: 3 }}
                           >
-                            Open <ArrowUpRight size={12} />
+                            Open
+                            <span className="sm-open-arrow">
+                              <ArrowUpRight size={12} aria-hidden="true" />
+                            </span>
                           </span>
                         ) : (
                           <span className="sm-meta-text">Preview</span>
@@ -1316,7 +1366,7 @@ export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
                       </div>
                       <div className="sm-subtitle">{iss.issue_summary || iss.issue_status}</div>
                       <div className="sm-heat-footer">
-                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
                           <span
                             className={`sm-status-dot ${
                               iss.lease_holder ? 'sm-status-dot-live' : 'sm-status-dot-idle'
@@ -1341,19 +1391,17 @@ export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
               initial={{ opacity: 0, y: 4 }}
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: -4 }}
-              transition={SMOOTH_TRANSITION}
+              transition={SPRING_SOFT}
               className="sm-card sm-card-white"
             >
               <div className="sm-card-title">
                 <div className="sm-title-group">
                   <span className="sm-section-title">
-                    <GitBranch size={14} /> Linked Tickets Map
+                    <GitBranch size={14} aria-hidden="true" /> Linked Tickets Map
                   </span>
-                  {isSandboxPreviewMode && (
-                    <span className="sm-pill sm-pill-purple">DEMO PREVIEW</span>
-                  )}
+                  {isSandboxPreviewMode && <StatusPill tone="purple">Demo Preview</StatusPill>}
                 </div>
-                <span className="sm-meta-text">{demoProjectKey}</span>
+                <span className="sm-key-badge">{demoProjectKey}</span>
               </div>
               <BlastRadiusSvg
                 centerKey={
@@ -1385,7 +1433,7 @@ export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
 
       <footer className="sm-page-footer-meta">
         <Tooltip content="Runs deterministically on Atlassian Forge with zero third-party LLM egress.">
-          <span className="sm-pill sm-pill-pass">Runs on Atlassian</span>
+          <StatusPill tone="pass">Runs on Atlassian</StatusPill>
         </Tooltip>
         <span>
           {activeProjectKey ? `Space ${activeProjectKey}` : 'Interactive Demo'}
@@ -1424,12 +1472,26 @@ export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
               >
                 <button
                   type="button"
-                  className="sm-btn sm-btn-primary sm-btn-compact"
+                  className={`sm-btn sm-btn-compact ${
+                    copiedKey === 'starter-prompt' ? 'sm-btn-copied' : 'sm-btn-primary'
+                  }`.trim()}
                   onClick={() =>
                     void copyText('starter-prompt', 'IDE MCP Starter Prompt', starterPrompt)
                   }
                 >
-                  {copiedKey === 'starter-prompt' ? <Check size={12} /> : <Copy size={12} />}
+                  {copiedKey === 'starter-prompt' ? (
+                    <motion.span
+                      key="starter-check"
+                      initial={{ scale: 0.6, opacity: 0 }}
+                      animate={{ scale: 1, opacity: 1 }}
+                      transition={SPRING_TACTILE}
+                      style={{ display: 'inline-flex', alignItems: 'center' }}
+                    >
+                      <Check size={12} strokeWidth={2.4} aria-hidden="true" />
+                    </motion.span>
+                  ) : (
+                    <Copy size={12} aria-hidden="true" />
+                  )}
                   {copiedKey === 'starter-prompt' ? 'Copied Prompt' : 'Copy Starter Prompt'}
                 </button>
               </Tooltip>
@@ -1453,6 +1515,13 @@ export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
                 }`}
                 onClick={() => handleSwitchDrawerMode('connect')}
               >
+                {drawerMode === 'connect' && (
+                  <motion.span
+                    layoutId="sm-drawer-mode-pill"
+                    className="sm-tab-indicator"
+                    transition={SPRING_TACTILE}
+                  />
+                )}
                 <Plug size={13} aria-hidden="true" />
                 Connect Your IDE (3 Steps)
               </button>
@@ -1466,6 +1535,13 @@ export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
                 }`}
                 onClick={() => handleSwitchDrawerMode('tour')}
               >
+                {drawerMode === 'tour' && (
+                  <motion.span
+                    layoutId="sm-drawer-mode-pill"
+                    className="sm-tab-indicator"
+                    transition={SPRING_TACTILE}
+                  />
+                )}
                 <Play size={13} aria-hidden="true" />
                 4-Step Interactive Tour
               </button>
@@ -1653,7 +1729,9 @@ export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
                       {activeIdeSpec.cliCommand && (
                         <button
                           type="button"
-                          className="sm-btn sm-btn-compact"
+                          className={`sm-btn sm-btn-compact ${
+                            copiedKey === 'fallback-cli' ? 'sm-btn-copied' : ''
+                          }`.trim()}
                           onClick={() => {
                             setMcpInteracted(true);
                             setOnboardingStep(3);
@@ -1664,13 +1742,27 @@ export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
                             );
                           }}
                         >
-                          {copiedKey === 'fallback-cli' ? <Check size={12} /> : <Copy size={12} />}
+                          {copiedKey === 'fallback-cli' ? (
+                            <motion.span
+                              key="cli-check"
+                              initial={{ scale: 0.6, opacity: 0 }}
+                              animate={{ scale: 1, opacity: 1 }}
+                              transition={SPRING_TACTILE}
+                              style={{ display: 'inline-flex', alignItems: 'center' }}
+                            >
+                              <Check size={12} strokeWidth={2.4} aria-hidden="true" />
+                            </motion.span>
+                          ) : (
+                            <Copy size={12} aria-hidden="true" />
+                          )}
                           {copiedKey === 'fallback-cli' ? 'Copied CLI' : 'Copy CLI Command'}
                         </button>
                       )}
                       <button
                         type="button"
-                        className="sm-btn sm-btn-compact"
+                        className={`sm-btn sm-btn-compact ${
+                          copiedKey === 'fallback-json' ? 'sm-btn-copied' : ''
+                        }`.trim()}
                         onClick={() => {
                           setMcpInteracted(true);
                           setOnboardingStep(3);
@@ -1681,7 +1773,19 @@ export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
                           );
                         }}
                       >
-                        {copiedKey === 'fallback-json' ? <Check size={12} /> : <Copy size={12} />}
+                        {copiedKey === 'fallback-json' ? (
+                          <motion.span
+                            key="json-check"
+                            initial={{ scale: 0.6, opacity: 0 }}
+                            animate={{ scale: 1, opacity: 1 }}
+                            transition={SPRING_TACTILE}
+                            style={{ display: 'inline-flex', alignItems: 'center' }}
+                          >
+                            <Check size={12} strokeWidth={2.4} aria-hidden="true" />
+                          </motion.span>
+                        ) : (
+                          <Copy size={12} aria-hidden="true" />
+                        )}
                         {copiedKey === 'fallback-json'
                           ? 'Copied JSON'
                           : `Copy ${activeIdeSpec.configFileName}`}
@@ -1737,14 +1841,28 @@ export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
                         <button
                           type="button"
                           data-testid="copy-rules-cursorrules"
-                          className="sm-btn sm-btn-compact"
+                          className={`sm-btn sm-btn-compact ${
+                            copiedKey === 'rules-cursor' ? 'sm-btn-copied' : ''
+                          }`.trim()}
                           onClick={() => {
                             setRulesCopied(true);
                             setOnboardingStep(3);
                             void copyText('rules-cursor', '.cursorrules template', cursorRulesText);
                           }}
                         >
-                          {copiedKey === 'rules-cursor' ? <Check size={12} /> : <Copy size={12} />}
+                          {copiedKey === 'rules-cursor' ? (
+                            <motion.span
+                              key="cr-check"
+                              initial={{ scale: 0.6, opacity: 0 }}
+                              animate={{ scale: 1, opacity: 1 }}
+                              transition={SPRING_TACTILE}
+                              style={{ display: 'inline-flex', alignItems: 'center' }}
+                            >
+                              <Check size={12} strokeWidth={2.4} aria-hidden="true" />
+                            </motion.span>
+                          ) : (
+                            <Copy size={12} aria-hidden="true" />
+                          )}
                           {copiedKey === 'rules-cursor'
                             ? 'Copied .cursorrules'
                             : 'Copy .cursorrules'}
@@ -1757,14 +1875,28 @@ export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
                         <button
                           type="button"
                           data-testid="copy-rules-claudemd"
-                          className="sm-btn sm-btn-compact"
+                          className={`sm-btn sm-btn-compact ${
+                            copiedKey === 'rules-claude' ? 'sm-btn-copied' : ''
+                          }`.trim()}
                           onClick={() => {
                             setRulesCopied(true);
                             setOnboardingStep(3);
                             void copyText('rules-claude', 'CLAUDE.md template', claudeMdText);
                           }}
                         >
-                          {copiedKey === 'rules-claude' ? <Check size={12} /> : <Copy size={12} />}
+                          {copiedKey === 'rules-claude' ? (
+                            <motion.span
+                              key="cm-check"
+                              initial={{ scale: 0.6, opacity: 0 }}
+                              animate={{ scale: 1, opacity: 1 }}
+                              transition={SPRING_TACTILE}
+                              style={{ display: 'inline-flex', alignItems: 'center' }}
+                            >
+                              <Check size={12} strokeWidth={2.4} aria-hidden="true" />
+                            </motion.span>
+                          ) : (
+                            <Copy size={12} aria-hidden="true" />
+                          )}
                           {copiedKey === 'rules-claude' ? 'Copied CLAUDE.md' : 'Copy CLAUDE.md'}
                         </button>
                       </Tooltip>
@@ -1892,9 +2024,9 @@ export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
                         >
                           <div className="sm-composer-bar">
                             <strong>Step {ep.epoch}</strong>
-                            <span className={verdictPillClass(ep.verdict)}>
+                            <StatusPill tone={verdictTone(ep.verdict)}>
                               {getPlainVerdictLabel(ep.verdict)}
-                            </span>
+                            </StatusPill>
                           </div>
                           <div className="sm-subtitle">
                             {ep.title.replace(/^Epoch \d+ — /, '')}
@@ -1910,7 +2042,7 @@ export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
                           initial={{ opacity: 0, y: 4 }}
                           animate={{ opacity: 1, y: 0 }}
                           exit={{ opacity: 0, y: -4 }}
-                          transition={SMOOTH_TRANSITION}
+                          transition={SPRING_SOFT}
                           className="sm-col-stack"
                         >
                           <div className="sm-card-sunken">
@@ -1919,22 +2051,27 @@ export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
                                 <h3 className="sm-title" style={{ margin: 0 }}>
                                   {currentEpoch.title.replace(/^Epoch /, 'Step ')}
                                 </h3>
-                                <p className="sm-subtitle" style={{ margin: '2px 0 0' }}>
+                                <p className="sm-subtitle" style={{ margin: '3px 0 0' }}>
                                   {currentEpoch.subtitle} ·{' '}
-                                  <span className="sm-meta-text">Use ← / → keys to step</span>
+                                  <span
+                                    className="sm-meta-text"
+                                    style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}
+                                  >
+                                    Use <Keycap>←</Keycap> <Keycap>→</Keycap> keys
+                                  </span>
                                 </p>
                               </div>
                               <div className="sm-actions">
-                                <span className="sm-pill sm-pill-blocked">
+                                <StatusPill tone="blocked">
                                   Dead-Ends: {currentEpoch.dead_end_count}
-                                </span>
-                                <span className="sm-pill sm-pill-purple">
+                                </StatusPill>
+                                <StatusPill tone="purple">
                                   Secrets Scrubbed: {currentEpoch.redaction_count}
-                                </span>
-                                <span className={verdictPillClass(currentEpoch.verdict)}>
+                                </StatusPill>
+                                <StatusPill tone={verdictTone(currentEpoch.verdict)}>
                                   {getPlainVerdictLabel(currentEpoch.verdict)} (
                                   {currentEpoch.coverage_score}%)
-                                </span>
+                                </StatusPill>
                               </div>
                             </div>
 
@@ -1980,12 +2117,13 @@ export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
                             <div className="sm-card-sunken">
                               <div className="sm-card-title">
                                 <span className="sm-section-title">
-                                  <ShieldCheck size={14} /> Acceptance Criteria Verification
+                                  <ShieldCheck size={14} aria-hidden="true" /> Acceptance Criteria
+                                  Verification
                                 </span>
-                                <span className={verdictPillClass(currentEpoch.receipt.verdict)}>
+                                <StatusPill tone={verdictTone(currentEpoch.receipt.verdict)}>
                                   {getPlainVerdictLabel(currentEpoch.receipt.verdict)} (
                                   {currentEpoch.receipt.coverage_score}%)
-                                </span>
+                                </StatusPill>
                               </div>
                               <div className="sm-table-wrap">
                                 <table className="sm-table">
@@ -2001,12 +2139,27 @@ export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
                                   <tbody>
                                     {currentEpoch.receipt.ac_matrix.map((row) => (
                                       <tr key={row.ac_id}>
-                                        <td>
-                                          <strong>{row.ac_id}</strong>
+                                        <td className="sm-cell-nowrap">
+                                          <span className="sm-ac-id">{row.ac_id}</span>
                                         </td>
                                         <td>{row.requirement}</td>
-                                        <td>{row.status}</td>
-                                        <td>{Math.round(row.confidence * 100)}%</td>
+                                        <td className="sm-cell-nowrap">
+                                          <StatusPill
+                                            tone={
+                                              row.status === 'VERIFIED'
+                                                ? 'pass'
+                                                : row.status === 'FAILED'
+                                                  ? 'blocked'
+                                                  : 'drift'
+                                            }
+                                          >
+                                            {row.status.charAt(0) +
+                                              row.status.slice(1).toLowerCase()}
+                                          </StatusPill>
+                                        </td>
+                                        <td className="sm-cell-nowrap">
+                                          {Math.round(row.confidence * 100)}%
+                                        </td>
                                         <td>{row.evidence_refs.join(', ') || '—'}</td>
                                       </tr>
                                     ))}
@@ -2020,10 +2173,10 @@ export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
                             <div className="sm-card-sunken">
                               <div className="sm-card-title">
                                 <span>Reopen Root-Cause Review</span>
-                                <span className="sm-pill sm-pill-blocked">
+                                <StatusPill tone="blocked" dot={false}>
                                   {currentEpoch.autopsy.from_status} →{' '}
                                   {currentEpoch.autopsy.to_status}
-                                </span>
+                                </StatusPill>
                               </div>
                               <p className="sm-m0-mb8">
                                 <strong>Primary Cause:</strong>{' '}
@@ -2040,7 +2193,7 @@ export const ProjectPageView: React.FC<ProjectPageViewProps> = ({
                             </div>
                           )}
 
-                          <details className="sm-card sm-details" data-testid="engine-details">
+                          <details className="sm-details" data-testid="engine-details">
                             <summary>
                               <span className="sm-title-group">
                                 <SlidersHorizontal size={13} />

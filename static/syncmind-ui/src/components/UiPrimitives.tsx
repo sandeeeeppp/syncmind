@@ -21,6 +21,57 @@ import type { IdeTargetId } from '../utils/onboarding';
 
 const TOOLTIP_OPEN_EVENT = 'sm-tooltip-open';
 
+export const SPRING_TACTILE = {
+  type: 'spring' as const,
+  stiffness: 520,
+  damping: 32,
+  mass: 0.7
+};
+
+export const SPRING_SOFT = {
+  type: 'spring' as const,
+  stiffness: 360,
+  damping: 30,
+  mass: 0.85
+};
+
+export const SPRING_GENTLE = {
+  type: 'spring' as const,
+  stiffness: 260,
+  damping: 28,
+  mass: 0.9
+};
+
+export interface KeycapProps {
+  children: React.ReactNode;
+  className?: string;
+}
+
+export const Keycap: React.FC<KeycapProps> = ({ children, className = '' }) => (
+  <kbd className={`sm-kbd ${className}`.trim()}>{children}</kbd>
+);
+
+export type StatusPillTone = 'pass' | 'drift' | 'blocked' | 'brand' | 'purple' | 'neutral';
+
+export interface StatusPillProps {
+  tone?: StatusPillTone;
+  dot?: boolean;
+  className?: string;
+  children: React.ReactNode;
+}
+
+export const StatusPill: React.FC<StatusPillProps> = ({
+  tone = 'neutral',
+  dot = true,
+  className = '',
+  children
+}) => (
+  <span className={`sm-pill sm-pill-${tone} ${className}`.trim()}>
+    {dot && <span className="sm-pill-dot" aria-hidden="true" />}
+    {children}
+  </span>
+);
+
 export interface TooltipProps {
   content: string;
   children: React.ReactNode;
@@ -206,7 +257,7 @@ export const CoverageRing: React.FC<CoverageRingProps> = ({
   size = 52
 }) => {
   const clamped = Math.max(0, Math.min(100, Math.round(score)));
-  const strokeWidth = 4.5;
+  const strokeWidth = 4;
   const radius = (size - strokeWidth) / 2;
   const circumference = 2 * Math.PI * radius;
   const dashOffset = circumference * (1 - clamped / 100);
@@ -353,9 +404,14 @@ export const SyncMindMark: React.FC<{ size?: number }> = ({ size = 20 }) => (
 export const CopiedPill: React.FC<{ visible: boolean }> = ({ visible }) => {
   if (!visible) return null;
   return (
-    <span className="sm-copied-inline">
-      <Check size={12} strokeWidth={2.5} /> Copied
-    </span>
+    <motion.span
+      className="sm-copied-inline"
+      initial={{ opacity: 0, scale: 0.82 }}
+      animate={{ opacity: 1, scale: 1 }}
+      transition={SPRING_TACTILE}
+    >
+      <Check size={12} strokeWidth={2.5} aria-hidden="true" /> Copied
+    </motion.span>
   );
 };
 
@@ -452,41 +508,43 @@ export const LoadingSkeletonView: React.FC<LoadingSkeletonViewProps> = ({ varian
     <div className="sm-shell" role="status" aria-busy="true" aria-label="Loading SyncMind Issue Panel">
       <div className="sm-header">
         <div className="sm-header-brand">
-          <SkeletonBlock width={180} height={18} />
-          <SkeletonBlock width={250} height={12} />
+          <SkeletonBlock width={190} height={18} />
+          <SkeletonBlock width={280} height={12} />
         </div>
         <div className="sm-header-controls">
-          <SkeletonBlock width={116} height={28} />
-          <SkeletonBlock width={120} height={28} />
+          <SkeletonBlock width={132} height={32} />
+          <SkeletonBlock width={32} height={32} />
         </div>
       </div>
 
-      <div className="sm-hero-strip">
-        {[0, 1, 2].map((i) => (
-          <div key={i} className="sm-hero-cell">
-            <SkeletonBlock width="58%" height={13} />
-            <SkeletonBlock width="90%" height={11} />
-            <SkeletonBlock width="64%" height={11} />
+      <div className="sm-status-card">
+        <div className="sm-status-top">
+          <div style={{ flex: '1 1 280px', display: 'flex', flexDirection: 'column', gap: 8 }}>
+            <SkeletonBlock width="72%" height={14} />
+            <SkeletonBlock width="54%" height={11} />
           </div>
-        ))}
+          <SkeletonBlock width={120} height={28} />
+        </div>
+        <div className="sm-status-divider" />
+        <div className="sm-status-progress-row">
+          <div className="sm-status-progress-head">
+            <SkeletonBlock width={180} height={13} />
+            <SkeletonBlock width={42} height={14} />
+          </div>
+          <SkeletonBlock width="100%" height={6} />
+          <SkeletonBlock width="38%" height={11} />
+        </div>
+      </div>
+
+      <div style={{ marginBottom: 16 }}>
+        <SkeletonBlock width={340} height={38} />
       </div>
 
       <div className="sm-skeleton-card sm-mb-12">
-        <SkeletonBlock width="42%" height={13} />
-        <SkeletonBlock width="78%" height={11} />
-      </div>
-
-      <div className="sm-workspace-grid">
-        <div className="sm-skeleton-card">
-          <SkeletonBlock width="50%" height={14} />
-          <SkeletonBlock className="sm-skeleton-line" />
-          <SkeletonBlock width="88%" height={12} />
-          <SkeletonBlock width="72%" height={12} />
-        </div>
-        <div className="sm-skeleton-card">
-          <SkeletonBlock width="56%" height={14} />
-          <SkeletonBlock width="100%" height={112} />
-        </div>
+        <SkeletonBlock width="46%" height={14} />
+        <SkeletonBlock className="sm-skeleton-line" />
+        <SkeletonBlock width="88%" height={12} />
+        <SkeletonBlock width="74%" height={12} />
       </div>
     </div>
   );
@@ -636,10 +694,10 @@ const ToastCard: React.FC<{
       role={toast.tone === 'error' ? 'alert' : 'status'}
       data-testid={`toast-${toast.tone}`}
       className={`sm-toast sm-toast-${toast.tone}`}
-      initial={{ opacity: 0, y: -10, scale: 0.97 }}
+      initial={{ opacity: 0, y: -10, scale: 0.96 }}
       animate={{ opacity: 1, y: 0, scale: 1 }}
       exit={{ opacity: 0, x: 24, scale: 0.96 }}
-      transition={{ duration: 0.16, ease: [0.2, 0, 0, 1] }}
+      transition={SPRING_TACTILE}
       onMouseEnter={pauseTimer}
       onMouseLeave={startTimer}
       onFocus={pauseTimer}
@@ -711,10 +769,10 @@ export const InlineConfirmBar: React.FC<InlineConfirmBarProps> = ({
     data-testid={testId}
     role={tone === 'danger' ? 'alert' : 'status'}
     className={`sm-confirm-bar sm-confirm-bar-${tone}`}
-    initial={{ opacity: 0, y: -4 }}
+    initial={{ opacity: 0, y: -6 }}
     animate={{ opacity: 1, y: 0 }}
-    exit={{ opacity: 0, y: -4 }}
-    transition={{ duration: 0.14, ease: [0.2, 0, 0, 1] }}
+    exit={{ opacity: 0, y: -6 }}
+    transition={SPRING_SOFT}
   >
     <span className="sm-confirm-message">
       <AlertTriangle size={15} aria-hidden="true" />
@@ -779,10 +837,10 @@ export const BackToTopButton: React.FC<BackToTopButtonProps> = ({ threshold = 36
           data-testid="back-to-top-btn"
           aria-label="Back to top"
           onClick={scrollToTop}
-          initial={{ opacity: 0, y: 10 }}
-          animate={{ opacity: 1, y: 0 }}
-          exit={{ opacity: 0, y: 10 }}
-          transition={{ duration: 0.15, ease: [0.2, 0, 0, 1] }}
+          initial={{ opacity: 0, y: 12, scale: 0.94 }}
+          animate={{ opacity: 1, y: 0, scale: 1 }}
+          exit={{ opacity: 0, y: 10, scale: 0.94 }}
+          transition={SPRING_TACTILE}
         >
           <ArrowUp size={14} strokeWidth={2.2} aria-hidden="true" />
           Top
@@ -850,7 +908,8 @@ export const SlideOverDrawer: React.FC<SlideOverDrawerProps> = ({
 
   if (typeof document === 'undefined') return null;
 
-  const duration = prefersReducedMotion ? 0.01 : 0.15;
+  const backdropDuration = prefersReducedMotion ? 0.01 : 0.18;
+  const panelTransition = prefersReducedMotion ? { duration: 0.01 } : SPRING_SOFT;
   const panelWidthStyle = width ? { width: `min(${width}px, 100vw)` } : undefined;
 
   return createPortal(
@@ -863,7 +922,7 @@ export const SlideOverDrawer: React.FC<SlideOverDrawerProps> = ({
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
-          transition={{ duration, ease: [0.2, 0, 0, 1] }}
+          transition={{ duration: backdropDuration, ease: [0.2, 0, 0, 1] }}
           onClick={(event) => {
             if (event.target === event.currentTarget) {
               onCloseRef.current();
@@ -882,7 +941,7 @@ export const SlideOverDrawer: React.FC<SlideOverDrawerProps> = ({
             initial={prefersReducedMotion ? { opacity: 0 } : { x: '100%' }}
             animate={prefersReducedMotion ? { opacity: 1 } : { x: 0 }}
             exit={prefersReducedMotion ? { opacity: 0 } : { x: '100%' }}
-            transition={{ duration, ease: [0.2, 0, 0, 1] }}
+            transition={panelTransition}
           >
             <div className="sm-drawer-header">
               <div className="sm-drawer-title-wrap">
@@ -893,11 +952,12 @@ export const SlideOverDrawer: React.FC<SlideOverDrawerProps> = ({
               </div>
               <div className="sm-drawer-header-actions">
                 {headerActions}
+                <Keycap>Esc</Keycap>
                 <button
                   type="button"
                   className="sm-drawer-close"
                   aria-label="Close drawer"
-                  title="Close drawer"
+                  title="Close drawer (Esc)"
                   onClick={() => onCloseRef.current()}
                 >
                   <X size={16} strokeWidth={2} aria-hidden="true" />

@@ -49,12 +49,16 @@ import { BlastRadiusSvg } from './BlastRadiusSvg';
 import {
   ActorBadgeIcon,
   BackToTopButton,
-  CoverageRing,
   InlineConfirmBar,
+  Keycap,
   LoadingSkeletonView,
+  SPRING_SOFT,
+  SPRING_TACTILE,
+  StatusPill,
   SyncMindMark,
   ToastStack,
   Tooltip,
+  type StatusPillTone,
   useCopiedKey,
   useToastQueue
 } from './UiPrimitives';
@@ -136,11 +140,18 @@ type PendingDiscardAction =
   | { type: 'switchMode'; mode: Exclude<ComposerMode, null> }
   | { type: 'refresh' };
 
-function verdictPillClass(verdict?: string | null): string {
-  if (verdict === 'PASS') return 'sm-pill sm-pill-pass';
-  if (verdict === 'DRIFT') return 'sm-pill sm-pill-drift';
-  if (verdict === 'BLOCKED') return 'sm-pill sm-pill-blocked';
-  return 'sm-pill sm-pill-neutral';
+function verdictTone(verdict?: string | null): StatusPillTone {
+  if (verdict === 'PASS') return 'pass';
+  if (verdict === 'DRIFT') return 'drift';
+  if (verdict === 'BLOCKED') return 'blocked';
+  return 'neutral';
+}
+
+function formatAcStatusLabel(status: string): string {
+  if (status === 'VERIFIED') return 'Verified';
+  if (status === 'FAILED') return 'Failed';
+  if (status === 'MISSING') return 'Missing';
+  return status.charAt(0).toUpperCase() + status.slice(1).toLowerCase();
 }
 
 function formatRemainingLease(expiresAt: string, nowMs: number): string {
@@ -864,14 +875,14 @@ export const IssuePanelView: React.FC<IssuePanelViewProps> = ({ issueKey }) => {
         ? previewSecretRedaction([noteSymbol, noteScope, noteStatement, noteFailureReason])
         : { count: 0, types: [], badgeText: '' };
 
+  const coverageScore = receipt?.coverage_score ?? 0;
+  const hasFailedAc = Boolean(receipt && receipt.failed_acs.length > 0);
   const progressClass =
-    receipt?.verdict === 'PASS'
-      ? 'sm-progress-pass'
-      : receipt?.verdict === 'BLOCKED'
-        ? 'sm-progress-blocked'
-        : receipt?.verdict === 'DRIFT'
-          ? 'sm-progress-warn'
-          : '';
+    hasFailedAc || receipt?.verdict === 'BLOCKED'
+      ? 'sm-progress-blocked'
+      : coverageScore >= 100 && receipt
+        ? 'sm-progress-pass'
+        : 'sm-progress-brand';
 
   const lensText =
     lens?.format === 'toon' && lens.toon_blocks
@@ -938,15 +949,20 @@ export const IssuePanelView: React.FC<IssuePanelViewProps> = ({ issueKey }) => {
           <div className="sm-header-brand">
             <div className="sm-title-group">
               <SyncMindMark size={20} />
-              <h2 className="sm-title">SyncMind · {issueKey}</h2>
-              <span className={verdictPillClass(receipt?.verdict)}>
+              <h2 className="sm-title">SyncMind</h2>
+              <span className="sm-key-badge">{issueKey}</span>
+              <StatusPill tone={verdictTone(receipt?.verdict)}>
                 {getPlainVerdictLabel(receipt?.verdict)}
-              </span>
-              {!canEdit && <span className="sm-pill sm-pill-neutral">Read-Only</span>}
+              </StatusPill>
+              {!canEdit && (
+                <StatusPill tone="neutral" dot={false}>
+                  Read-Only
+                </StatusPill>
+              )}
             </div>
             <p className="sm-subtitle">
               {state?.issue_summary ||
-                'Shared Dead-End Memory · Live Spec-Change Guard · Verified Requirement Proofs'}
+                'Shared dead-end memory, live spec-change guard, and verified requirement proofs'}
             </p>
           </div>
 
@@ -980,22 +996,26 @@ export const IssuePanelView: React.FC<IssuePanelViewProps> = ({ issueKey }) => {
             </Tooltip>
 
             <Tooltip
-              content="Sync latest Jira ACs, linked Confluence specs, and agent checkpoints."
+              content={
+                loading
+                  ? 'Refreshing ticket state…'
+                  : 'Sync latest Jira ACs, linked Confluence specs, and agent checkpoints.'
+              }
               align="end"
             >
               <button
                 type="button"
-                className="sm-btn"
+                className="sm-btn sm-btn-subtle sm-btn-icon"
+                aria-label="Refresh"
                 disabled={busy || loading}
                 onClick={handleRefreshClick}
               >
                 <RefreshCw
-                  size={13}
+                  size={14}
                   strokeWidth={2}
                   className={loading ? 'sm-spin' : undefined}
                   aria-hidden="true"
                 />
-                {loading ? 'Refreshing…' : 'Refresh'}
               </button>
             </Tooltip>
           </div>
@@ -1012,7 +1032,7 @@ export const IssuePanelView: React.FC<IssuePanelViewProps> = ({ issueKey }) => {
               initial={{ opacity: 0, y: -4 }}
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: -4 }}
-              transition={{ duration: 0.15 }}
+              transition={SPRING_SOFT}
             >
               <div className="sm-error-card-head">
                 <XCircle size={16} aria-hidden="true" />
@@ -1061,64 +1081,60 @@ export const IssuePanelView: React.FC<IssuePanelViewProps> = ({ issueKey }) => {
           </div>
         )}
 
-        {/* Unified Above-the-Fold Verdict Hero Strip */}
-        <div className="sm-hero-strip">
-          <div className="sm-hero-cell">
-            <div className="sm-hero-metric-row">
-              <CoverageRing
-                score={receipt?.coverage_score ?? 0}
-                verdict={receipt?.verdict}
-                size={48}
-              />
-              <div style={{ flex: 1, minWidth: 0 }}>
-                <div className="sm-section-title" data-testid="clarity-checklist-heading">
-                  Acceptance Criteria Verification
-                </div>
-                <progress
-                  data-testid="ac-progress-bar"
-                  className={`sm-progress ${progressClass}`}
-                  max={100}
-                  value={receipt?.coverage_score ?? 0}
-                  aria-label="Acceptance Criteria Coverage"
-                />
-                <div className="sm-meta-text">
-                  {state?.acceptance_criteria.length ?? 0} requirement(s) · {deadEnds.length}{' '}
-                  dead-end(s) saved
-                </div>
-              </div>
-            </div>
-          </div>
-
-          <div className="sm-hero-cell">
-            <div
-              data-testid="clarity-status-banner"
-              className={`sm-banner sm-banner-inline ${
-                clarityBanner.tone === 'blocked'
-                  ? 'sm-banner-error'
-                  : clarityBanner.tone === 'drift'
-                    ? 'sm-banner-drift'
-                    : clarityBanner.tone === 'pass'
-                      ? 'sm-banner-pass'
-                      : 'sm-banner-info'
-              }`}
-            >
+        {/* Unified Editorial Status Card (Calm Single Surface, Zero Nested Boxes) */}
+        <div className="sm-status-card">
+          <div className="sm-status-top">
+            <div data-testid="clarity-status-banner" className="sm-status-headline-wrap">
               {clarityBanner.tone === 'pass' ? (
-                <CheckCircle2 size={15} className="sm-banner-icon" aria-hidden="true" />
-              ) : clarityBanner.tone === 'blocked' || clarityBanner.tone === 'drift' ? (
-                <AlertTriangle size={15} className="sm-banner-icon" aria-hidden="true" />
+                <CheckCircle2
+                  size={16}
+                  className="sm-status-icon sm-status-icon-pass"
+                  aria-hidden="true"
+                />
+              ) : clarityBanner.tone === 'blocked' ? (
+                <ShieldAlert
+                  size={16}
+                  className="sm-status-icon sm-status-icon-blocked"
+                  aria-hidden="true"
+                />
+              ) : clarityBanner.tone === 'drift' ? (
+                <AlertTriangle
+                  size={16}
+                  className="sm-status-icon sm-status-icon-drift"
+                  aria-hidden="true"
+                />
               ) : (
-                <Info size={15} className="sm-banner-icon" aria-hidden="true" />
+                <Info
+                  size={16}
+                  className="sm-status-icon sm-status-icon-info"
+                  aria-hidden="true"
+                />
               )}
-              <div className="sm-banner-body">
-                <strong>{clarityBanner.headline}</strong>
-                {clarityBanner.detail && <div className="sm-subtitle">{clarityBanner.detail}</div>}
+              <div style={{ minWidth: 0, flex: '1 1 auto' }}>
+                <p className="sm-status-headline">{clarityBanner.headline}</p>
+                {clarityBanner.detail && <p className="sm-status-detail">{clarityBanner.detail}</p>}
               </div>
             </div>
-          </div>
 
-          <div className="sm-hero-cell">
-            <div className="sm-narrow-stack">
-              <span className="sm-section-title" data-testid="clarity-lock-heading">
+            <div
+              className={`sm-lock-chip ${
+                activeUnexpiredLease
+                  ? leaseStale
+                    ? 'sm-lock-chip-stale'
+                    : 'sm-lock-chip-active'
+                  : ''
+              }`.trim()}
+            >
+              <span
+                data-testid="clarity-lock-heading"
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 7,
+                  fontWeight: 500,
+                  minWidth: 0
+                }}
+              >
                 <span
                   className={`sm-status-dot ${
                     activeUnexpiredLease
@@ -1128,8 +1144,28 @@ export const IssuePanelView: React.FC<IssuePanelViewProps> = ({ issueKey }) => {
                       : 'sm-status-dot-idle'
                   }`}
                 />
-                Who Is Working on This Ticket
+                {state?.lease ? (
+                  <span
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 5,
+                      flexWrap: 'wrap'
+                    }}
+                  >
+                    <ActorBadgeIcon actor={state.lease.holder.client} />
+                    <strong>
+                      {state.lease.holder.client}/{state.lease.holder.model}
+                    </strong>
+                    <span className="sm-meta-text">
+                      · {formatRemainingLease(state.lease.expires_at, nowMs)}
+                    </span>
+                  </span>
+                ) : (
+                  <span>Unlocked · ready to claim</span>
+                )}
               </span>
+
               {state?.lease && canEdit && (
                 <Tooltip
                   content="Release this cooperative lock so another coding agent can claim the ticket."
@@ -1141,28 +1177,44 @@ export const IssuePanelView: React.FC<IssuePanelViewProps> = ({ issueKey }) => {
                     disabled={busy || confirmReleaseLock}
                     onClick={() => setConfirmReleaseLock(true)}
                   >
-                    <LockOpen size={12} /> Release Lock
+                    <LockOpen size={12} aria-hidden="true" /> Release Lock
                   </button>
                 </Tooltip>
               )}
             </div>
-            {state?.lease ? (
-              <div style={{ minWidth: 0 }}>
-                <div className="sm-timeline-actor" style={{ overflowWrap: 'anywhere' }}>
-                  <ActorBadgeIcon actor={state.lease.holder.client} />
-                  <span>
-                    {state.lease.holder.client} / {state.lease.holder.model}
-                  </span>
-                </div>
-                <div className="sm-meta-text" style={{ overflowWrap: 'anywhere' }}>
-                  {state.lease.intent} · {formatRemainingLease(state.lease.expires_at, nowMs)}
-                </div>
-              </div>
-            ) : (
-              <div className="sm-subtitle">
-                Unlocked — any IDE agent or teammate can claim this ticket.
-              </div>
-            )}
+          </div>
+
+          <div className="sm-status-divider" />
+
+          <div className="sm-status-progress-row">
+            <div className="sm-status-progress-head">
+              <span className="sm-section-title" data-testid="clarity-checklist-heading">
+                Acceptance Criteria Verification
+              </span>
+              <span
+                className={`sm-status-pct ${
+                  hasFailedAc || receipt?.verdict === 'BLOCKED'
+                    ? 'sm-status-pct-blocked'
+                    : coverageScore >= 100 && receipt
+                      ? 'sm-status-pct-pass'
+                      : ''
+                }`.trim()}
+              >
+                {coverageScore}%
+              </span>
+            </div>
+            <progress
+              data-testid="ac-progress-bar"
+              className={`sm-progress ${progressClass}`}
+              max={100}
+              value={coverageScore}
+              aria-label="Acceptance Criteria Coverage"
+            />
+            <div className="sm-meta-text">
+              {state?.acceptance_criteria.length ?? 0} requirement(s) · {deadEnds.length}{' '}
+              dead-end(s) saved
+              {state?.lease?.intent ? ` · Active intent: ${state.lease.intent}` : ''}
+            </div>
           </div>
         </div>
 
@@ -1183,7 +1235,7 @@ export const IssuePanelView: React.FC<IssuePanelViewProps> = ({ issueKey }) => {
           )}
         </AnimatePresence>
 
-        {/* Single Collapsible Alert Strip: Spec-Change Guard & Sibling Collisions */}
+        {/* Quiet Collapsible Alert Pill-Bar: Spec-Change Guard & Sibling Collisions */}
         {totalAlertCount > 0 && (
           <div
             data-testid="issue-alert-strip"
@@ -1202,16 +1254,11 @@ export const IssuePanelView: React.FC<IssuePanelViewProps> = ({ issueKey }) => {
                 style={{
                   display: 'inline-flex',
                   alignItems: 'center',
-                  gap: 8,
+                  gap: 9,
                   minWidth: 0,
                   flex: '1 1 auto'
                 }}
               >
-                {collisions.length > 0 ? (
-                  <ShieldAlert size={15} style={{ flex: '0 0 auto' }} aria-hidden="true" />
-                ) : (
-                  <AlertTriangle size={15} style={{ flex: '0 0 auto' }} aria-hidden="true" />
-                )}
                 <span className="sm-alert-pill">{totalAlertCount}</span>
                 <span
                   style={{
@@ -1227,18 +1274,18 @@ export const IssuePanelView: React.FC<IssuePanelViewProps> = ({ issueKey }) => {
                 style={{
                   display: 'inline-flex',
                   alignItems: 'center',
-                  gap: 4,
+                  gap: 5,
                   fontSize: 12,
                   fontWeight: 600,
                   flex: '0 0 auto'
                 }}
               >
-                {alertsExpanded ? 'Hide Alerts' : 'Review Alerts'}
-                {alertsExpanded ? (
-                  <ChevronUp size={14} aria-hidden="true" />
-                ) : (
-                  <ChevronDown size={14} aria-hidden="true" />
-                )}
+                {alertsExpanded ? 'Hide' : 'Review'}
+                <ChevronDown
+                  size={14}
+                  className={alertsExpanded ? 'sm-chevron sm-chevron-open' : 'sm-chevron'}
+                  aria-hidden="true"
+                />
               </span>
             </button>
 
@@ -1249,17 +1296,21 @@ export const IssuePanelView: React.FC<IssuePanelViewProps> = ({ issueKey }) => {
                   initial={{ opacity: 0, height: 0 }}
                   animate={{ opacity: 1, height: 'auto' }}
                   exit={{ opacity: 0, height: 0 }}
-                  transition={{ duration: 0.15, ease: [0.22, 1, 0.36, 1] }}
+                  transition={SPRING_SOFT}
                   style={{ overflow: 'hidden' }}
                 >
                   <div className="sm-alert-strip-body">
                     {hasSpecAlert && (
-                      <div className="sm-banner sm-banner-drift" style={{ marginBottom: 0 }}>
-                        <AlertTriangle size={15} className="sm-banner-icon" aria-hidden="true" />
+                      <div className="sm-alert-item">
+                        <AlertTriangle
+                          size={15}
+                          className="sm-status-icon sm-status-icon-drift"
+                          aria-hidden="true"
+                        />
                         <div className="sm-banner-body">
                           <strong>Live Spec-Change Guard</strong>
                           {leaseStale && (
-                            <div style={{ marginTop: 2 }}>
+                            <div className="sm-subtitle" style={{ marginTop: 3 }}>
                               The active coding session started before the latest Jira or Confluence
                               spec edit.
                             </div>
@@ -1267,11 +1318,13 @@ export const IssuePanelView: React.FC<IssuePanelViewProps> = ({ issueKey }) => {
                           {unresolvedDrifts.length > 0 && (
                             <ul
                               style={{
-                                margin: '4px 0 0 0',
+                                margin: '6px 0 0 0',
                                 paddingLeft: 16,
                                 display: 'flex',
                                 flexDirection: 'column',
-                                gap: 2
+                                gap: 3,
+                                color: 'var(--sm-muted)',
+                                fontSize: 12.5
                               }}
                             >
                               {unresolvedDrifts.map((flag) => (
@@ -1291,7 +1344,7 @@ export const IssuePanelView: React.FC<IssuePanelViewProps> = ({ issueKey }) => {
                             {collisions.length})
                           </span>
                           <div className="sm-actions">
-                            <span className="sm-pill sm-pill-blocked">CROSS-TICKET GUARD</span>
+                            <StatusPill tone="blocked">Cross-Ticket Guard</StatusPill>
                             {activeTab !== 'dependencies' && (
                               <button
                                 type="button"
@@ -1306,9 +1359,12 @@ export const IssuePanelView: React.FC<IssuePanelViewProps> = ({ issueKey }) => {
                         <ul className="sm-list">
                           {collisions.map((col) => (
                             <li key={col.id} className="sm-list-item sm-dead-end">
-                              <strong>
-                                {col.neighbor_key} ({col.hop}-hop · {col.kind})
-                              </strong>
+                              <div className="sm-title-group" style={{ marginBottom: 3 }}>
+                                <span className="sm-key-badge">{col.neighbor_key}</span>
+                                <span className="sm-meta-text">
+                                  {col.hop}-hop · {col.kind}
+                                </span>
+                              </div>
                               <div>{col.summary}</div>
                               {col.local_statement && col.neighbor_statement && (
                                 <div className="sm-subtitle">
@@ -1329,104 +1385,102 @@ export const IssuePanelView: React.FC<IssuePanelViewProps> = ({ issueKey }) => {
         )}
       </section>
 
-      {/* Sticky 3-Tab Issue Workspace Navigation */}
-      <div
-        className="sm-tabs sm-tabs-sticky"
-        role="tablist"
-        aria-label="Issue workspace sections"
-      >
-        <button
-          type="button"
-          role="tab"
-          id="sm-issue-tab-actions"
-          data-testid="issue-tab-actions"
-          aria-selected={activeTab === 'actions'}
-          aria-controls="sm-issue-tabpanel-actions"
-          className={`sm-tab ${activeTab === 'actions' ? 'sm-tab-active' : ''}`}
-          onClick={() => setActiveTab('actions')}
-        >
-          <ClipboardCheck size={14} aria-hidden="true" />
-          <span>Checklist &amp; Actions</span>
-          {(actionsBadgeCount > 0 || hasActionAlert) && (
+      {/* Tactile Recessed Segmented Control (Spring Sliding Pill) */}
+      <div className="sm-tabs-sticky-wrap">
+        <div className="sm-tabs" role="tablist" aria-label="Issue workspace sections">
+          <button
+            type="button"
+            role="tab"
+            id="sm-issue-tab-actions"
+            data-testid="issue-tab-actions"
+            aria-selected={activeTab === 'actions'}
+            aria-controls="sm-issue-tabpanel-actions"
+            className={`sm-tab ${activeTab === 'actions' ? 'sm-tab-active' : ''}`}
+            onClick={() => setActiveTab('actions')}
+          >
+            {activeTab === 'actions' && (
+              <motion.span
+                layoutId="sm-issue-tab-indicator"
+                className="sm-tab-indicator"
+                transition={SPRING_TACTILE}
+              />
+            )}
+            <ClipboardCheck size={14} aria-hidden="true" />
+            <span>Checklist &amp; Actions</span>
+            {(actionsBadgeCount > 0 || hasActionAlert) && (
+              <span
+                className={`sm-tab-count ${hasActionAlert ? 'sm-tab-count-alert' : ''}`}
+                title={
+                  hasActionAlert
+                    ? `${activeConflicts.length} conflict(s), ${missingOrFailedAcCount} missing/failed AC(s)`
+                    : `${actionsBadgeCount} tracked acceptance criteria`
+                }
+              >
+                {actionsBadgeCount}
+              </span>
+            )}
+            {isComposerDirty && activeTab !== 'actions' && (
+              <span
+                className="sm-status-dot sm-status-dot-warn"
+                title="Unsaved composer draft preserved"
+                aria-label="Unsaved composer draft"
+              />
+            )}
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            id="sm-issue-tab-memory"
+            data-testid="issue-tab-memory"
+            aria-selected={activeTab === 'memory'}
+            aria-controls="sm-issue-tabpanel-memory"
+            className={`sm-tab ${activeTab === 'memory' ? 'sm-tab-active' : ''}`}
+            onClick={() => setActiveTab('memory')}
+          >
+            {activeTab === 'memory' && (
+              <motion.span
+                layoutId="sm-issue-tab-indicator"
+                className="sm-tab-indicator"
+                transition={SPRING_TACTILE}
+              />
+            )}
+            <History size={14} aria-hidden="true" />
+            <span>Memory &amp; Handoffs</span>
+            <span className="sm-tab-count">{memoryBadgeCount}</span>
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            id="sm-issue-tab-dependencies"
+            data-testid="issue-tab-dependencies"
+            aria-selected={activeTab === 'dependencies'}
+            aria-controls="sm-issue-tabpanel-dependencies"
+            className={`sm-tab ${activeTab === 'dependencies' ? 'sm-tab-active' : ''}`}
+            onClick={() => setActiveTab('dependencies')}
+          >
+            {activeTab === 'dependencies' && (
+              <motion.span
+                layoutId="sm-issue-tab-indicator"
+                className="sm-tab-indicator"
+                transition={SPRING_TACTILE}
+              />
+            )}
+            <GitFork size={14} aria-hidden="true" />
+            <span>Dependencies &amp; Reopen</span>
             <span
-              className={`sm-tab-count ${hasActionAlert ? 'sm-tab-count-alert' : ''}`}
+              className={`sm-tab-count ${hasDependencyAlert ? 'sm-tab-count-alert' : ''}`}
               title={
-                hasActionAlert
-                  ? `${activeConflicts.length} conflict(s), ${missingOrFailedAcCount} missing/failed AC(s)`
-                  : `${actionsBadgeCount} tracked acceptance criteria`
+                hasDependencyAlert
+                  ? `${collisions.length} sibling ticket conflict(s)`
+                  : `${state?.neighbors.length ?? 0} linked ticket(s)`
               }
             >
-              {actionsBadgeCount}
+              {dependenciesBadgeCount}
             </span>
-          )}
-          {isComposerDirty && activeTab !== 'actions' && (
-            <span
-              className="sm-status-dot sm-status-dot-warn"
-              title="Unsaved composer draft preserved"
-              aria-label="Unsaved composer draft"
-            />
-          )}
-          {activeTab === 'actions' && (
-            <motion.span
-              layoutId="sm-issue-tab-indicator"
-              className="sm-tab-indicator"
-              transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
-            />
-          )}
-        </button>
-
-        <button
-          type="button"
-          role="tab"
-          id="sm-issue-tab-memory"
-          data-testid="issue-tab-memory"
-          aria-selected={activeTab === 'memory'}
-          aria-controls="sm-issue-tabpanel-memory"
-          className={`sm-tab ${activeTab === 'memory' ? 'sm-tab-active' : ''}`}
-          onClick={() => setActiveTab('memory')}
-        >
-          <History size={14} aria-hidden="true" />
-          <span>Memory &amp; Handoffs</span>
-          <span className="sm-tab-count">{memoryBadgeCount}</span>
-          {activeTab === 'memory' && (
-            <motion.span
-              layoutId="sm-issue-tab-indicator"
-              className="sm-tab-indicator"
-              transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
-            />
-          )}
-        </button>
-
-        <button
-          type="button"
-          role="tab"
-          id="sm-issue-tab-dependencies"
-          data-testid="issue-tab-dependencies"
-          aria-selected={activeTab === 'dependencies'}
-          aria-controls="sm-issue-tabpanel-dependencies"
-          className={`sm-tab ${activeTab === 'dependencies' ? 'sm-tab-active' : ''}`}
-          onClick={() => setActiveTab('dependencies')}
-        >
-          <GitFork size={14} aria-hidden="true" />
-          <span>Dependencies &amp; Reopen</span>
-          <span
-            className={`sm-tab-count ${hasDependencyAlert ? 'sm-tab-count-alert' : ''}`}
-            title={
-              hasDependencyAlert
-                ? `${collisions.length} sibling ticket conflict(s)`
-                : `${state?.neighbors.length ?? 0} linked ticket(s)`
-            }
-          >
-            {dependenciesBadgeCount}
-          </span>
-          {activeTab === 'dependencies' && (
-            <motion.span
-              layoutId="sm-issue-tab-indicator"
-              className="sm-tab-indicator"
-              transition={{ duration: 0.18, ease: [0.22, 1, 0.36, 1] }}
-            />
-          )}
-        </button>
+          </button>
+        </div>
       </div>
 
       {/* Tabbed Issue Workspace */}
@@ -1441,758 +1495,768 @@ export const IssuePanelView: React.FC<IssuePanelViewProps> = ({ issueKey }) => {
             initial={{ opacity: 0, y: 4 }}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -4 }}
-            transition={{ duration: 0.15, ease: [0.22, 1, 0.36, 1] }}
+            transition={SPRING_SOFT}
           >
-
-        {/* Inline Composer */}
-        <div
-          ref={composerCardRef}
-          data-testid="inline-composer"
-          className="sm-card sm-card-white sm-mb-12"
-        >
-          <div className="sm-narrow-stack">
-            <div style={{ minWidth: 0 }}>
-              <div className="sm-section-title">Add to Shared Ticket Memory</div>
-              <div className="sm-meta-text">
-                Shared with Cursor, Claude Code, Antigravity &amp; Rovo · 11-rule secret guard
-                active
-              </div>
-            </div>
-            <div className="sm-composer-modes" role="group" aria-label="Memory composer modes">
-              <Tooltip
-                content={
-                  canEdit
-                    ? 'Save a failed approach permanently so future agents never repeat it.'
-                    : 'Jira Edit Issues permission required.'
-                }
-              >
-                <button
-                  type="button"
-                  data-testid="composer-btn-dead-end"
-                  className={`sm-btn sm-btn-compact ${composerMode === 'dead-end' ? 'sm-btn-danger' : ''}`}
-                  aria-pressed={composerMode === 'dead-end'}
-                  disabled={!canEdit || busy}
-                  onClick={() => openComposerMode('dead-end')}
-                >
-                  <Ban size={13} /> + Dead-End
-                </button>
-              </Tooltip>
-
-              <Tooltip
-                content={
-                  canEdit
-                    ? 'Pin a technical decision or contract rule (contradictions auto-flagged).'
-                    : 'Jira Edit Issues permission required.'
-                }
-              >
-                <button
-                  type="button"
-                  data-testid="composer-btn-decision"
-                  className={`sm-btn sm-btn-compact ${composerMode === 'decision' ? 'sm-btn-primary' : ''}`}
-                  aria-pressed={composerMode === 'decision'}
-                  disabled={!canEdit || busy}
-                  onClick={() => openComposerMode('decision')}
-                >
-                  <BookmarkCheck size={13} /> + Decision
-                </button>
-              </Tooltip>
-
-              <Tooltip
-                content={
-                  canEdit
-                    ? 'Attach test or review proof to an Acceptance Criterion to update coverage.'
-                    : 'Jira Edit Issues permission required.'
-                }
-                align="end"
-              >
-                <button
-                  type="button"
-                  data-testid="composer-btn-evidence"
-                  className={`sm-btn sm-btn-compact ${composerMode === 'evidence' ? 'sm-btn-primary' : ''}`}
-                  aria-pressed={composerMode === 'evidence'}
-                  disabled={!canEdit || busy}
-                  onClick={() => openComposerMode('evidence')}
-                >
-                  <ClipboardCheck size={13} /> + Evidence
-                </button>
-              </Tooltip>
-            </div>
-          </div>
-
-          {!canEdit && (
-            <p className="sm-subtitle" style={{ marginTop: 6 }}>
-              Read-only access — Jira <strong>Edit Issues</strong> permission is required to record
-              dead-ends, decisions, or verification evidence.
-            </p>
-          )}
-
-          {/* Dirty-Form Guard Confirmation */}
-          <AnimatePresence initial={false}>
-            {pendingDiscardAction && (
-              <InlineConfirmBar
-                key="composer-discard-confirm"
-                testId="composer-discard-confirm"
-                tone="warning"
-                message="You have unsaved changes in the composer. Discard them or keep editing?"
-                confirmLabel="Discard Changes"
-                cancelLabel="Keep Editing"
-                onConfirm={confirmDiscardComposer}
-                onCancel={() => setPendingDiscardAction(null)}
-              />
-            )}
-          </AnimatePresence>
-
-          <AnimatePresence initial={false}>
-            {composerMode && (
-              <motion.div
-                key={composerMode}
-                initial={{ opacity: 0, height: 0 }}
-                animate={{ opacity: 1, height: 'auto' }}
-                exit={{ opacity: 0, height: 0 }}
-                transition={{ duration: 0.15, ease: [0.22, 1, 0.36, 1] }}
-                style={{ overflow: 'hidden' }}
-              >
-                {activeUnexpiredLease && (
-                  <div
-                    className="sm-banner sm-banner-info"
-                    style={{ marginTop: 10, marginBottom: 0 }}
-                  >
-                    <Lock size={14} className="sm-banner-icon" aria-hidden="true" />
-                    <div className="sm-banner-body">
-                      Advisory:{' '}
-                      <strong>
-                        {activeUnexpiredLease.holder.client}/{activeUnexpiredLease.holder.model}
-                      </strong>{' '}
-                      currently holds an active lock. Your human note will be recorded safely
-                      alongside their session.
-                    </div>
-                  </div>
-                )}
-
-                {liveRedaction.count > 0 && (
-                  <div
-                    data-testid="redaction-preview-badge"
-                    className="sm-banner sm-banner-drift"
-                    style={{ marginTop: 10, marginBottom: 0 }}
-                  >
-                    <ShieldAlert size={15} className="sm-banner-icon" aria-hidden="true" />
-                    <div className="sm-banner-body">
-                      <strong>Secret Guard Active:</strong> {liveRedaction.badgeText}
-                    </div>
-                  </div>
-                )}
-
-                {composerMode === 'dead-end' && (
-                  <form
-                    data-testid="composer-form-dead-end"
-                    className="sm-composer-form"
-                    onSubmit={(e) => void handleSubmitNote(e, 'dead-end')}
-                  >
-                    <div className="sm-form-row">
-                      <input
-                        className="sm-field"
-                        name="symbol"
-                        placeholder="Topic or symbol (e.g. redis.session)"
-                        value={noteSymbol}
-                        onChange={(e) => {
-                          setNoteSymbol(e.target.value);
-                          if (composerValidation) setComposerValidation(null);
-                        }}
-                        required
-                      />
-                      <input
-                        className="sm-field"
-                        name="scope"
-                        placeholder={`File or scope (default: ${issueKey})`}
-                        value={noteScope}
-                        onChange={(e) => setNoteScope(e.target.value)}
-                      />
-                    </div>
-                    <textarea
-                      className="sm-textarea"
-                      name="statement"
-                      rows={2}
-                      placeholder="What failed and must not be retried?"
-                      value={noteStatement}
-                      onChange={(e) => {
-                        setNoteStatement(e.target.value);
-                        if (composerValidation) setComposerValidation(null);
-                      }}
-                      required
-                    />
-                    <input
-                      className="sm-field"
-                      name="failure_reason"
-                      placeholder="Optional failure reason or error details"
-                      value={noteFailureReason}
-                      onChange={(e) => setNoteFailureReason(e.target.value)}
-                    />
-                    {composerValidation ? (
-                      <div
-                        role="alert"
-                        className="sm-composer-hint"
-                        style={{ color: 'var(--sm-blocked)', fontWeight: 500 }}
-                      >
-                        <AlertTriangle size={12} aria-hidden="true" /> {composerValidation}
+            {/* 1. Polarity Conflict Resolution Card (only when active) */}
+            {activeConflicts.length > 0 && (
+              <div data-testid="polarity-conflict-card" className="sm-conflict-card sm-mb-12">
+                <div className="sm-card-title">
+                  <span className="sm-section-title">
+                    <AlertTriangle size={15} className="sm-status-icon-drift" aria-hidden="true" />
+                    Contradictory Directives Detected ({activeConflicts.length})
+                  </span>
+                  <StatusPill tone="blocked">Conflict Guard</StatusPill>
+                </div>
+                <ul className="sm-list">
+                  {activeConflicts.map((pair) => (
+                    <li key={pair.key} className="sm-list-item">
+                      <div className="sm-title-group sm-m0-mb8">
+                        <code>{pair.existingAtom.symbol}</code>
+                        <span className="sm-meta-text">{pair.existingAtom.scope}</span>
+                        {pair.protectsDeadEnd && (
+                          <StatusPill tone="blocked">Protected Dead-End Guardrail</StatusPill>
+                        )}
                       </div>
-                    ) : (
-                      (!noteSymbol.trim() || !noteStatement.trim()) && (
-                        <div className="sm-composer-hint">
-                          Required: topic/symbol and what failed · Secrets are automatically
-                          scrubbed.
+                      <div className="sm-conflict-diff">
+                        <div className="sm-diff-box sm-diff-box-existing">
+                          <div className="sm-meta-text">Existing directive</div>
+                          <div style={{ marginTop: 2 }}>{pair.existingAtom.statement}</div>
                         </div>
-                      )
-                    )}
-                    <div className="sm-narrow-stack">
-                      <div className="sm-actions">
-                        <button type="submit" className="sm-btn sm-btn-danger" disabled={busy}>
-                          {busyAction === 'save-dead-end' ? (
-                            <>
-                              <Loader2 size={13} className="sm-spin" aria-hidden="true" />
-                              Saving…
-                            </>
-                          ) : (
-                            <>
-                              <Ban size={13} /> Save Dead-End Guardrail
-                            </>
-                          )}
-                        </button>
-                        <button
-                          type="button"
-                          className="sm-btn sm-btn-subtle"
-                          disabled={busy}
-                          onClick={requestCloseComposer}
-                        >
-                          Cancel
-                        </button>
+                        <div className="sm-diff-box sm-diff-box-new">
+                          <div className="sm-meta-text">New directive</div>
+                          <div style={{ marginTop: 2 }}>{pair.newAtom.statement}</div>
+                        </div>
                       </div>
-                      <span className="sm-composer-hint">
-                        Press <kbd>Esc</kbd> to cancel
-                      </span>
-                    </div>
-                  </form>
-                )}
+                      <div className="sm-actions">
+                        <Tooltip
+                          content={
+                            pair.protectsDeadEnd
+                              ? 'Blocked: saved dead-ends cannot be overridden by a regular decision.'
+                              : 'Supersede the older directive and keep the new one active.'
+                          }
+                        >
+                          <button
+                            type="button"
+                            data-testid="conflict-resolve-keep-new"
+                            className="sm-btn sm-btn-primary sm-btn-compact"
+                            disabled={busy || !canEdit}
+                            onClick={() =>
+                              void handleResolveConflict(
+                                'KEEP_NEW',
+                                pair.newAtom.id,
+                                pair.existingAtom.id
+                              )
+                            }
+                          >
+                            {busyAction === 'resolve-conflict' ? (
+                              <>
+                                <Loader2 size={12} className="sm-spin" aria-hidden="true" />
+                                Saving…
+                              </>
+                            ) : (
+                              'Keep New'
+                            )}
+                          </button>
+                        </Tooltip>
+                        <Tooltip content="Discard the conflicting new entry and preserve the existing directive.">
+                          <button
+                            type="button"
+                            data-testid="conflict-resolve-keep-existing"
+                            className="sm-btn sm-btn-compact"
+                            disabled={busy || !canEdit}
+                            onClick={() =>
+                              void handleResolveConflict(
+                                'KEEP_EXISTING',
+                                pair.newAtom.id,
+                                pair.existingAtom.id
+                              )
+                            }
+                          >
+                            Keep Existing
+                          </button>
+                        </Tooltip>
+                        <Tooltip content="Invalidate both conflicting entries (protected dead-ends remain safeguarded).">
+                          <button
+                            type="button"
+                            data-testid="conflict-resolve-invalidate"
+                            className="sm-btn sm-btn-danger sm-btn-compact"
+                            disabled={busy || !canEdit}
+                            onClick={() =>
+                              void handleResolveConflict(
+                                'INVALIDATE_BOTH',
+                                pair.newAtom.id,
+                                pair.existingAtom.id
+                              )
+                            }
+                          >
+                            Invalidate Both
+                          </button>
+                        </Tooltip>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
 
-                {composerMode === 'decision' && (
-                  <form
-                    data-testid="composer-form-decision"
-                    className="sm-composer-form"
-                    onSubmit={(e) => void handleSubmitNote(e, 'decision')}
+            {/* 2. Primary Reading Surface FIRST: Verification Checklist */}
+            <div className="sm-card sm-card-white sm-mb-12">
+              <div className="sm-card-title sm-narrow-stack">
+                <span className="sm-section-title">
+                  <ShieldCheck size={15} aria-hidden="true" /> Shadow Audit Receipt &amp;
+                  Verification Checklist
+                </span>
+                <div className="sm-actions">
+                  <Tooltip
+                    content={
+                      canComment
+                        ? 'Post a secret-scrubbed Atlassian Document Format (ADF) receipt directly to Jira comments.'
+                        : 'Jira Add Comments permission required.'
+                    }
+                    align="end"
                   >
-                    <div className="sm-form-row">
-                      <select
-                        className="sm-select"
-                        name="kind"
-                        aria-label="Note Kind"
-                        value={decisionKind}
-                        onChange={(e) =>
-                          setDecisionKind(e.target.value as 'DECISION' | 'CONTRACT')
+                    <button
+                      type="button"
+                      data-testid="post-jira-comment-btn"
+                      className="sm-btn sm-btn-compact"
+                      disabled={busy || !canComment}
+                      onClick={() => void handlePostReceiptComment()}
+                    >
+                      {busyAction === 'post-comment' ? (
+                        <>
+                          <Loader2 size={13} className="sm-spin" aria-hidden="true" />
+                          Posting…
+                        </>
+                      ) : (
+                        <>
+                          <MessageSquarePlus size={13} aria-hidden="true" /> Post Receipt to Jira
+                          Comment
+                        </>
+                      )}
+                    </button>
+                  </Tooltip>
+
+                  {receipt && state && (
+                    <Tooltip
+                      content="Copy a clean Markdown table ready to paste into your pull request."
+                      align="end"
+                    >
+                      <button
+                        type="button"
+                        className={`sm-btn sm-btn-compact ${
+                          copiedKey === 'pr-receipt' ? 'sm-btn-copied' : ''
+                        }`.trim()}
+                        onClick={() =>
+                          void copyText(
+                            'pr-receipt',
+                            'PR Receipt Markdown',
+                            buildPrReceiptMarkdown(issueKey, state, receipt)
+                          )
                         }
                       >
-                        <option value="DECISION">Decision</option>
-                        <option value="CONTRACT">Contract / Invariant</option>
-                      </select>
-                      <input
-                        className="sm-field"
-                        name="symbol"
-                        placeholder="Topic or symbol (e.g. oauth.pkce)"
-                        value={noteSymbol}
-                        onChange={(e) => {
-                          setNoteSymbol(e.target.value);
-                          if (composerValidation) setComposerValidation(null);
-                        }}
-                        required
-                      />
-                      <input
-                        className="sm-field"
-                        name="scope"
-                        placeholder={`File or scope (default: ${issueKey})`}
-                        value={noteScope}
-                        onChange={(e) => setNoteScope(e.target.value)}
-                      />
-                    </div>
-                    <textarea
-                      className="sm-textarea"
-                      name="statement"
-                      rows={2}
-                      placeholder="Describe the architectural decision or contract rule..."
-                      value={noteStatement}
-                      onChange={(e) => {
-                        setNoteStatement(e.target.value);
-                        if (composerValidation) setComposerValidation(null);
-                      }}
-                      required
-                    />
-                    {composerValidation ? (
-                      <div
-                        role="alert"
-                        className="sm-composer-hint"
-                        style={{ color: 'var(--sm-blocked)', fontWeight: 500 }}
-                      >
-                        <AlertTriangle size={12} aria-hidden="true" /> {composerValidation}
-                      </div>
-                    ) : (
-                      (!noteSymbol.trim() || !noteStatement.trim()) && (
-                        <div className="sm-composer-hint">
-                          Required: topic/symbol and clear rule · Contradictory rules are flagged
-                          automatically.
-                        </div>
-                      )
-                    )}
-                    <div className="sm-narrow-stack">
-                      <div className="sm-actions">
-                        <button type="submit" className="sm-btn sm-btn-primary" disabled={busy}>
-                          {busyAction === 'save-decision' ? (
-                            <>
-                              <Loader2 size={13} className="sm-spin" aria-hidden="true" />
-                              Saving…
-                            </>
-                          ) : (
-                            <>
-                              <BookmarkCheck size={13} /> Save Decision
-                            </>
-                          )}
-                        </button>
-                        <button
-                          type="button"
-                          className="sm-btn sm-btn-subtle"
-                          disabled={busy}
-                          onClick={requestCloseComposer}
-                        >
-                          Cancel
-                        </button>
-                      </div>
-                      <span className="sm-composer-hint">
-                        Press <kbd>Esc</kbd> to cancel
+                        {copiedKey === 'pr-receipt' ? (
+                          <motion.span
+                            key="pr-check"
+                            initial={{ scale: 0.6, opacity: 0 }}
+                            animate={{ scale: 1, opacity: 1 }}
+                            transition={SPRING_TACTILE}
+                            style={{ display: 'inline-flex', alignItems: 'center' }}
+                          >
+                            <Check size={13} strokeWidth={2.4} aria-hidden="true" />
+                          </motion.span>
+                        ) : (
+                          <Copy size={13} aria-hidden="true" />
+                        )}
+                        {copiedKey === 'pr-receipt' ? 'Copied' : 'Copy PR Receipt Markdown'}
+                      </button>
+                    </Tooltip>
+                  )}
+                </div>
+              </div>
+
+              {receipt ? (
+                <>
+                  <div className="sm-narrow-stack sm-m0-mb8">
+                    <p className="sm-subtitle" style={{ margin: 0 }}>
+                      {receipt.summary}
+                    </p>
+                    <span className="sm-meta-text">
+                      {receipt.ac_matrix.filter((r) => r.status === 'VERIFIED').length}/
+                      {receipt.ac_matrix.length} verified · {receipt.auditor.client}/
+                      {receipt.auditor.model}
+                    </span>
+                  </div>
+                  <div className="sm-table-wrap">
+                    <table className="sm-table">
+                      <thead>
+                        <tr>
+                          <th>AC</th>
+                          <th>Requirement</th>
+                          <th>Status</th>
+                          <th>Conf.</th>
+                          <th>Evidence</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {receipt.ac_matrix.map((row) => {
+                          const isExpanded = Boolean(expandedAcRows[row.ac_id]);
+                          const hasMultipleRefs = row.evidence_refs.length > 1;
+                          const hasLongSingleRef =
+                            row.evidence_refs.length === 1 && row.evidence_refs[0].length > 34;
+                          const isExpandable = hasMultipleRefs || hasLongSingleRef;
+
+                          return (
+                            <tr key={row.ac_id}>
+                              <td className="sm-cell-nowrap">
+                                <span className="sm-ac-id">{row.ac_id}</span>
+                              </td>
+                              <td>{row.requirement}</td>
+                              <td className="sm-cell-nowrap">
+                                <StatusPill
+                                  tone={
+                                    row.status === 'VERIFIED'
+                                      ? 'pass'
+                                      : row.status === 'FAILED'
+                                        ? 'blocked'
+                                        : 'drift'
+                                  }
+                                >
+                                  {formatAcStatusLabel(row.status)}
+                                </StatusPill>
+                              </td>
+                              <td className="sm-cell-nowrap" style={{ color: 'var(--sm-muted)' }}>
+                                {Math.round(row.confidence * 100)}%
+                              </td>
+                              <td>
+                                {row.evidence_refs.length === 0 ? (
+                                  <span className="sm-meta-text">—</span>
+                                ) : !isExpandable ? (
+                                  <code>{row.evidence_refs[0]}</code>
+                                ) : isExpanded ? (
+                                  <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                                    {row.evidence_refs.map((ref, refIdx) => (
+                                      <code key={`${row.ac_id}-ref-${refIdx}`}>{ref}</code>
+                                    ))}
+                                    <div>
+                                      <button
+                                        type="button"
+                                        className="sm-ac-expand-btn"
+                                        aria-expanded={true}
+                                        onClick={() => toggleAcRow(row.ac_id)}
+                                      >
+                                        <ChevronUp size={11} aria-hidden="true" />
+                                        Hide details
+                                      </button>
+                                    </div>
+                                  </div>
+                                ) : (
+                                  <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
+                                    <code>
+                                      {row.evidence_refs[0].length > 32
+                                        ? `${row.evidence_refs[0].slice(0, 32)}…`
+                                        : row.evidence_refs[0]}
+                                    </code>
+                                    <div>
+                                      <button
+                                        type="button"
+                                        className="sm-ac-expand-btn"
+                                        aria-expanded={false}
+                                        onClick={() => toggleAcRow(row.ac_id)}
+                                      >
+                                        <ChevronDown size={11} aria-hidden="true" />
+                                        {hasMultipleRefs
+                                          ? `+${row.evidence_refs.length - 1} more`
+                                          : 'Full ref'}
+                                      </button>
+                                    </div>
+                                  </div>
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
+                  </div>
+                </>
+              ) : (
+                <div>
+                  <p className="sm-subtitle sm-m0-mb8">
+                    No verification proofs submitted yet. Tracked Jira Acceptance Criteria (
+                    {state?.acceptance_criteria.length ?? 0}):
+                  </p>
+                  {(state?.acceptance_criteria.length ?? 0) > 0 ? (
+                    <ul className="sm-list">
+                      {state!.acceptance_criteria.map((ac) => (
+                        <li key={ac.id} className="sm-list-item">
+                          <span className="sm-ac-id" style={{ marginRight: 8 }}>
+                            {ac.id}
+                          </span>
+                          {ac.text}
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <div className="sm-empty-state">
+                      <ClipboardCheck size={14} aria-hidden="true" />
+                      <span>
+                        Add bulleted Acceptance Criteria in the Jira description or click{' '}
+                        <strong>+ Evidence</strong> below to attach proof.
                       </span>
                     </div>
-                  </form>
-                )}
+                  )}
+                </div>
+              )}
+            </div>
 
-                {composerMode === 'evidence' && (
-                  <form
-                    data-testid="composer-form-evidence"
-                    className="sm-composer-form"
-                    onSubmit={(e) => void handleSubmitEvidence(e)}
+            {/* 3. Quiet Inline Memory Strip (Supporting Action Bar, Always Ready in DOM) */}
+            <div ref={composerCardRef} data-testid="inline-composer" className="sm-composer-strip">
+              <div className="sm-narrow-stack">
+                <div style={{ minWidth: 0 }}>
+                  <div className="sm-section-title">Add to Shared Ticket Memory</div>
+                  <div className="sm-meta-text">
+                    Shared with Cursor, Claude Code, Antigravity &amp; Rovo · 11-rule secret guard
+                    active
+                  </div>
+                </div>
+                <div className="sm-composer-modes" role="group" aria-label="Memory composer modes">
+                  <Tooltip
+                    content={
+                      canEdit
+                        ? 'Save a failed approach permanently so future agents never repeat it.'
+                        : 'Jira Edit Issues permission required.'
+                    }
                   >
-                    <div className="sm-form-row">
-                      {(state?.acceptance_criteria.length ?? 0) > 0 ? (
-                        <select
-                          className="sm-select"
-                          name="ac_id"
-                          aria-label="Acceptance Criterion"
-                          value={evidenceAcId}
+                    <button
+                      type="button"
+                      data-testid="composer-btn-dead-end"
+                      className={`sm-btn sm-btn-compact ${composerMode === 'dead-end' ? 'sm-btn-danger' : ''}`}
+                      aria-pressed={composerMode === 'dead-end'}
+                      disabled={!canEdit || busy}
+                      onClick={() => openComposerMode('dead-end')}
+                    >
+                      <Ban size={13} aria-hidden="true" /> + Dead-End
+                    </button>
+                  </Tooltip>
+
+                  <Tooltip
+                    content={
+                      canEdit
+                        ? 'Pin a technical decision or contract rule (contradictions auto-flagged).'
+                        : 'Jira Edit Issues permission required.'
+                    }
+                  >
+                    <button
+                      type="button"
+                      data-testid="composer-btn-decision"
+                      className={`sm-btn sm-btn-compact ${composerMode === 'decision' ? 'sm-btn-primary' : ''}`}
+                      aria-pressed={composerMode === 'decision'}
+                      disabled={!canEdit || busy}
+                      onClick={() => openComposerMode('decision')}
+                    >
+                      <BookmarkCheck size={13} aria-hidden="true" /> + Decision
+                    </button>
+                  </Tooltip>
+
+                  <Tooltip
+                    content={
+                      canEdit
+                        ? 'Attach test or review proof to an Acceptance Criterion to update coverage.'
+                        : 'Jira Edit Issues permission required.'
+                    }
+                    align="end"
+                  >
+                    <button
+                      type="button"
+                      data-testid="composer-btn-evidence"
+                      className={`sm-btn sm-btn-compact ${composerMode === 'evidence' ? 'sm-btn-primary' : ''}`}
+                      aria-pressed={composerMode === 'evidence'}
+                      disabled={!canEdit || busy}
+                      onClick={() => openComposerMode('evidence')}
+                    >
+                      <ClipboardCheck size={13} aria-hidden="true" /> + Evidence
+                    </button>
+                  </Tooltip>
+                </div>
+              </div>
+
+              {!canEdit && (
+                <p className="sm-subtitle" style={{ marginTop: 8 }}>
+                  Read-only access — Jira <strong>Edit Issues</strong> permission is required to
+                  record dead-ends, decisions, or verification evidence.
+                </p>
+              )}
+
+              {/* Dirty-Form Guard Confirmation */}
+              <AnimatePresence initial={false}>
+                {pendingDiscardAction && (
+                  <InlineConfirmBar
+                    key="composer-discard-confirm"
+                    testId="composer-discard-confirm"
+                    tone="warning"
+                    message="You have unsaved changes in the composer. Discard them or keep editing?"
+                    confirmLabel="Discard Changes"
+                    cancelLabel="Keep Editing"
+                    onConfirm={confirmDiscardComposer}
+                    onCancel={() => setPendingDiscardAction(null)}
+                  />
+                )}
+              </AnimatePresence>
+
+              <AnimatePresence initial={false}>
+                {composerMode && (
+                  <motion.div
+                    key={composerMode}
+                    initial={{ opacity: 0, height: 0 }}
+                    animate={{ opacity: 1, height: 'auto' }}
+                    exit={{ opacity: 0, height: 0 }}
+                    transition={SPRING_SOFT}
+                    style={{ overflow: 'hidden' }}
+                  >
+                    {activeUnexpiredLease && (
+                      <div
+                        className="sm-banner sm-banner-info"
+                        style={{ marginTop: 12, marginBottom: 0 }}
+                      >
+                        <Lock size={14} className="sm-banner-icon" aria-hidden="true" />
+                        <div className="sm-banner-body">
+                          Advisory:{' '}
+                          <strong>
+                            {activeUnexpiredLease.holder.client}/{activeUnexpiredLease.holder.model}
+                          </strong>{' '}
+                          currently holds an active lock. Your human note will be recorded safely
+                          alongside their session.
+                        </div>
+                      </div>
+                    )}
+
+                    {liveRedaction.count > 0 && (
+                      <div
+                        data-testid="redaction-preview-badge"
+                        className="sm-banner sm-banner-drift"
+                        style={{ marginTop: 12, marginBottom: 0 }}
+                      >
+                        <ShieldAlert size={15} className="sm-banner-icon" aria-hidden="true" />
+                        <div className="sm-banner-body">
+                          <strong>Secret Guard Active:</strong> {liveRedaction.badgeText}
+                        </div>
+                      </div>
+                    )}
+
+                    {composerMode === 'dead-end' && (
+                      <form
+                        data-testid="composer-form-dead-end"
+                        className="sm-composer-form"
+                        onSubmit={(e) => void handleSubmitNote(e, 'dead-end')}
+                      >
+                        <div className="sm-form-row">
+                          <input
+                            className="sm-field"
+                            name="symbol"
+                            placeholder="Topic or symbol (e.g. redis.session)"
+                            value={noteSymbol}
+                            onChange={(e) => {
+                              setNoteSymbol(e.target.value);
+                              if (composerValidation) setComposerValidation(null);
+                            }}
+                            required
+                          />
+                          <input
+                            className="sm-field"
+                            name="scope"
+                            placeholder={`File or scope (default: ${issueKey})`}
+                            value={noteScope}
+                            onChange={(e) => setNoteScope(e.target.value)}
+                          />
+                        </div>
+                        <textarea
+                          className="sm-textarea"
+                          name="statement"
+                          rows={2}
+                          placeholder="What failed and must not be retried?"
+                          value={noteStatement}
                           onChange={(e) => {
-                            setEvidenceAcId(e.target.value);
-                            if (composerValidation) setComposerValidation(null);
-                          }}
-                        >
-                          {state!.acceptance_criteria.map((ac) => (
-                            <option key={ac.id} value={ac.id}>
-                              {ac.id} — {ac.text.slice(0, 60)}
-                            </option>
-                          ))}
-                        </select>
-                      ) : (
-                        <input
-                          className="sm-field"
-                          name="ac_id"
-                          placeholder="AC-1"
-                          value={evidenceAcId}
-                          onChange={(e) => {
-                            setEvidenceAcId(e.target.value);
+                            setNoteStatement(e.target.value);
                             if (composerValidation) setComposerValidation(null);
                           }}
                           required
                         />
-                      )}
-                      <select
-                        className="sm-select"
-                        name="test_result"
-                        aria-label="Verification Result"
-                        value={evidenceTestResult}
-                        onChange={(e) =>
-                          setEvidenceTestResult(e.target.value as 'PASS' | 'FAIL' | 'SKIPPED')
-                        }
-                      >
-                        <option value="PASS">PASS</option>
-                        <option value="FAIL">FAIL</option>
-                        <option value="SKIPPED">SKIPPED</option>
-                      </select>
-                      <input
-                        className="sm-field"
-                        name="artifact_ref"
-                        placeholder="Proof reference (e.g. tests/auth.test.ts#L42)"
-                        value={evidenceArtifactRef}
-                        onChange={(e) => setEvidenceArtifactRef(e.target.value)}
-                      />
-                    </div>
-                    <textarea
-                      className="sm-textarea"
-                      name="statement"
-                      rows={2}
-                      placeholder="What was verified for this Acceptance Criterion?"
-                      value={evidenceClaim}
-                      onChange={(e) => {
-                        setEvidenceClaim(e.target.value);
-                        if (composerValidation) setComposerValidation(null);
-                      }}
-                      required
-                    />
-                    <input
-                      className="sm-field"
-                      name="test_command"
-                      placeholder="Optional command run (e.g. npm test)"
-                      value={evidenceTestCommand}
-                      onChange={(e) => setEvidenceTestCommand(e.target.value)}
-                    />
-                    {composerValidation ? (
-                      <div
-                        role="alert"
-                        className="sm-composer-hint"
-                        style={{ color: 'var(--sm-blocked)', fontWeight: 500 }}
-                      >
-                        <AlertTriangle size={12} aria-hidden="true" /> {composerValidation}
-                      </div>
-                    ) : (
-                      (!evidenceAcId.trim() || !evidenceClaim.trim()) && (
-                        <div className="sm-composer-hint">
-                          Required: Acceptance Criterion and verification claim · Updates coverage
-                          immediately.
-                        </div>
-                      )
-                    )}
-                    <div className="sm-narrow-stack">
-                      <div className="sm-actions">
-                        <button type="submit" className="sm-btn sm-btn-primary" disabled={busy}>
-                          {busyAction === 'save-evidence' ? (
-                            <>
-                              <Loader2 size={13} className="sm-spin" aria-hidden="true" />
-                              Saving…
-                            </>
-                          ) : (
-                            <>
-                              <ClipboardCheck size={13} /> Record Verification Proof
-                            </>
-                          )}
-                        </button>
-                        <button
-                          type="button"
-                          className="sm-btn sm-btn-subtle"
-                          disabled={busy}
-                          onClick={requestCloseComposer}
-                        >
-                          Cancel
-                        </button>
-                      </div>
-                      <span className="sm-composer-hint">
-                        Press <kbd>Esc</kbd> to cancel
-                      </span>
-                    </div>
-                  </form>
-                )}
-              </motion.div>
-            )}
-          </AnimatePresence>
-        </div>
-
-        {/* Polarity Conflict Resolution Card (when present) */}
-        {activeConflicts.length > 0 && (
-          <div data-testid="polarity-conflict-card" className="sm-card sm-banner-drift sm-mb-12">
-            <div className="sm-card-title">
-              <span className="sm-section-title">
-                <AlertTriangle size={15} /> Contradictory Directives Detected (
-                {activeConflicts.length})
-              </span>
-              <span className="sm-pill sm-pill-blocked">CONFLICT GUARD</span>
-            </div>
-            <ul className="sm-list">
-              {activeConflicts.map((pair) => (
-                <li key={pair.key} className="sm-list-item">
-                  <div className="sm-title-group sm-m0-mb8">
-                    <strong>
-                      {pair.existingAtom.symbol} ({pair.existingAtom.scope})
-                    </strong>
-                    {pair.protectsDeadEnd && (
-                      <span className="sm-pill sm-pill-blocked">Protected Dead-End Guardrail</span>
-                    )}
-                  </div>
-                  <div className="sm-conflict-diff">
-                    <div className="sm-diff-box sm-diff-box-existing">
-                      <div className="sm-meta-text">EXISTING DIRECTIVE</div>
-                      <div>{pair.existingAtom.statement}</div>
-                    </div>
-                    <div className="sm-diff-box sm-diff-box-new">
-                      <div className="sm-meta-text">NEW DIRECTIVE</div>
-                      <div>{pair.newAtom.statement}</div>
-                    </div>
-                  </div>
-                  <div className="sm-actions">
-                    <Tooltip
-                      content={
-                        pair.protectsDeadEnd
-                          ? 'Blocked: saved dead-ends cannot be overridden by a regular decision.'
-                          : 'Supersede the older directive and keep the new one active.'
-                      }
-                    >
-                      <button
-                        type="button"
-                        data-testid="conflict-resolve-keep-new"
-                        className="sm-btn sm-btn-primary sm-btn-compact"
-                        disabled={busy || !canEdit}
-                        onClick={() =>
-                          void handleResolveConflict(
-                            'KEEP_NEW',
-                            pair.newAtom.id,
-                            pair.existingAtom.id
-                          )
-                        }
-                      >
-                        {busyAction === 'resolve-conflict' ? (
-                          <>
-                            <Loader2 size={12} className="sm-spin" aria-hidden="true" />
-                            Saving…
-                          </>
+                        <input
+                          className="sm-field"
+                          name="failure_reason"
+                          placeholder="Optional failure reason or error details"
+                          value={noteFailureReason}
+                          onChange={(e) => setNoteFailureReason(e.target.value)}
+                        />
+                        {composerValidation ? (
+                          <div
+                            role="alert"
+                            className="sm-composer-hint"
+                            style={{ color: 'var(--sm-blocked)', fontWeight: 500 }}
+                          >
+                            <AlertTriangle size={12} aria-hidden="true" /> {composerValidation}
+                          </div>
                         ) : (
-                          'Keep New'
+                          (!noteSymbol.trim() || !noteStatement.trim()) && (
+                            <div className="sm-composer-hint">
+                              Required: topic/symbol and what failed · Secrets are automatically
+                              scrubbed.
+                            </div>
+                          )
                         )}
-                      </button>
-                    </Tooltip>
-                    <Tooltip content="Discard the conflicting new entry and preserve the existing directive.">
-                      <button
-                        type="button"
-                        data-testid="conflict-resolve-keep-existing"
-                        className="sm-btn sm-btn-compact"
-                        disabled={busy || !canEdit}
-                        onClick={() =>
-                          void handleResolveConflict(
-                            'KEEP_EXISTING',
-                            pair.newAtom.id,
-                            pair.existingAtom.id
-                          )
-                        }
-                      >
-                        Keep Existing
-                      </button>
-                    </Tooltip>
-                    <Tooltip content="Invalidate both conflicting entries (protected dead-ends remain safeguarded).">
-                      <button
-                        type="button"
-                        data-testid="conflict-resolve-invalidate"
-                        className="sm-btn sm-btn-danger sm-btn-compact"
-                        disabled={busy || !canEdit}
-                        onClick={() =>
-                          void handleResolveConflict(
-                            'INVALIDATE_BOTH',
-                            pair.newAtom.id,
-                            pair.existingAtom.id
-                          )
-                        }
-                      >
-                        Invalidate Both
-                      </button>
-                    </Tooltip>
-                  </div>
-                </li>
-              ))}
-            </ul>
-          </div>
-        )}
-
-        {/* Acceptance Criteria Verification Checklist (Full-Width in Zone 2) */}
-        <div className="sm-card sm-card-white">
-          <div className="sm-card-title sm-narrow-stack">
-            <span className="sm-section-title">
-              <ShieldCheck size={15} /> Shadow Audit Receipt &amp; Verification Checklist
-            </span>
-            <div className="sm-actions">
-              <Tooltip
-                content={
-                  canComment
-                    ? 'Post a secret-scrubbed Atlassian Document Format (ADF) receipt directly to Jira comments.'
-                    : 'Jira Add Comments permission required.'
-                }
-                align="end"
-              >
-                <button
-                  type="button"
-                  data-testid="post-jira-comment-btn"
-                  className="sm-btn sm-btn-primary sm-btn-compact"
-                  disabled={busy || !canComment}
-                  onClick={() => void handlePostReceiptComment()}
-                >
-                  {busyAction === 'post-comment' ? (
-                    <>
-                      <Loader2 size={13} className="sm-spin" aria-hidden="true" />
-                      Posting…
-                    </>
-                  ) : (
-                    <>
-                      <MessageSquarePlus size={13} /> Post Receipt to Jira Comment
-                    </>
-                  )}
-                </button>
-              </Tooltip>
-
-              {receipt && state && (
-                <Tooltip
-                  content="Copy a clean Markdown table ready to paste into your pull request."
-                  align="end"
-                >
-                  <button
-                    type="button"
-                    className="sm-btn sm-btn-compact"
-                    onClick={() =>
-                      void copyText(
-                        'pr-receipt',
-                        'PR Receipt Markdown',
-                        buildPrReceiptMarkdown(issueKey, state, receipt)
-                      )
-                    }
-                  >
-                    {copiedKey === 'pr-receipt' ? <Check size={13} /> : <Copy size={13} />}
-                    {copiedKey === 'pr-receipt' ? 'Copied' : 'Copy PR Receipt Markdown'}
-                  </button>
-                </Tooltip>
-              )}
-
-              <span className={verdictPillClass(receipt?.verdict)}>
-                {receipt
-                  ? `${getPlainVerdictLabel(receipt.verdict)} (${receipt.coverage_score}%)`
-                  : 'Not Audited Yet'}
-              </span>
-            </div>
-          </div>
-
-          {receipt ? (
-            <>
-              <div className="sm-narrow-stack sm-m0-mb8">
-                <p className="sm-subtitle" style={{ margin: 0 }}>
-                  {receipt.summary}
-                </p>
-                <span className="sm-meta-text">
-                  {receipt.ac_matrix.filter((r) => r.status === 'VERIFIED').length}/
-                  {receipt.ac_matrix.length} verified · {receipt.auditor.client}/
-                  {receipt.auditor.model}
-                </span>
-              </div>
-              <div className="sm-table-wrap">
-                <table className="sm-table">
-                  <thead>
-                    <tr>
-                      <th>AC</th>
-                      <th>Requirement</th>
-                      <th>Status</th>
-                      <th>Conf.</th>
-                      <th>Evidence</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {receipt.ac_matrix.map((row) => {
-                      const isExpanded = Boolean(expandedAcRows[row.ac_id]);
-                      const hasMultipleRefs = row.evidence_refs.length > 1;
-                      const hasLongSingleRef =
-                        row.evidence_refs.length === 1 && row.evidence_refs[0].length > 34;
-                      const isExpandable = hasMultipleRefs || hasLongSingleRef;
-
-                      return (
-                        <tr key={row.ac_id}>
-                          <td>
-                            <strong>{row.ac_id}</strong>
-                          </td>
-                          <td>{row.requirement}</td>
-                          <td>
-                            <span
-                              className={
-                                row.status === 'VERIFIED'
-                                  ? 'sm-pill sm-pill-pass'
-                                  : row.status === 'FAILED'
-                                    ? 'sm-pill sm-pill-blocked'
-                                    : 'sm-pill sm-pill-drift'
-                              }
+                        <div className="sm-narrow-stack">
+                          <div className="sm-actions">
+                            <button type="submit" className="sm-btn sm-btn-danger" disabled={busy}>
+                              {busyAction === 'save-dead-end' ? (
+                                <>
+                                  <Loader2 size={13} className="sm-spin" aria-hidden="true" />
+                                  Saving…
+                                </>
+                              ) : (
+                                <>
+                                  <Ban size={13} aria-hidden="true" /> Save Dead-End Guardrail
+                                </>
+                              )}
+                            </button>
+                            <button
+                              type="button"
+                              className="sm-btn sm-btn-subtle"
+                              disabled={busy}
+                              onClick={requestCloseComposer}
                             >
-                              {row.status}
-                            </span>
-                          </td>
-                          <td>{Math.round(row.confidence * 100)}%</td>
-                          <td>
-                            {row.evidence_refs.length === 0 ? (
-                              <span className="sm-meta-text">—</span>
-                            ) : !isExpandable ? (
-                              <code>{row.evidence_refs[0]}</code>
-                            ) : isExpanded ? (
-                              <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                                {row.evidence_refs.map((ref, refIdx) => (
-                                  <code key={`${row.ac_id}-ref-${refIdx}`}>{ref}</code>
-                                ))}
-                                <div>
-                                  <button
-                                    type="button"
-                                    className="sm-ac-expand-btn"
-                                    aria-expanded={true}
-                                    onClick={() => toggleAcRow(row.ac_id)}
-                                  >
-                                    <ChevronUp size={11} aria-hidden="true" />
-                                    Hide details
-                                  </button>
-                                </div>
-                              </div>
-                            ) : (
-                              <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
-                                <code>
-                                  {row.evidence_refs[0].length > 32
-                                    ? `${row.evidence_refs[0].slice(0, 32)}…`
-                                    : row.evidence_refs[0]}
-                                </code>
-                                <div>
-                                  <button
-                                    type="button"
-                                    className="sm-ac-expand-btn"
-                                    aria-expanded={false}
-                                    onClick={() => toggleAcRow(row.ac_id)}
-                                  >
-                                    <ChevronDown size={11} aria-hidden="true" />
-                                    {hasMultipleRefs
-                                      ? `+${row.evidence_refs.length - 1} more`
-                                      : 'Full ref'}
-                                  </button>
-                                </div>
-                              </div>
-                            )}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
-            </>
-          ) : (
-            <div>
-              <p className="sm-subtitle sm-m0-mb8">
-                No verification proofs submitted yet. Tracked Jira Acceptance Criteria (
-                {state?.acceptance_criteria.length ?? 0}):
-              </p>
-              {(state?.acceptance_criteria.length ?? 0) > 0 ? (
-                <ul className="sm-list">
-                  {state!.acceptance_criteria.map((ac) => (
-                    <li key={ac.id} className="sm-list-item">
-                      <strong>{ac.id}:</strong> {ac.text}
-                    </li>
-                  ))}
-                </ul>
-              ) : (
-                <div className="sm-empty-state">
-                  <ClipboardCheck size={14} />
-                  <span>
-                    Add bulleted Acceptance Criteria in the Jira description or click{' '}
-                    <strong>+ Evidence</strong> above to attach proof.
-                  </span>
-                </div>
-              )}
+                              Cancel
+                            </button>
+                          </div>
+                          <span className="sm-composer-hint">
+                            Press <Keycap>Esc</Keycap> to cancel
+                          </span>
+                        </div>
+                      </form>
+                    )}
+
+                    {composerMode === 'decision' && (
+                      <form
+                        data-testid="composer-form-decision"
+                        className="sm-composer-form"
+                        onSubmit={(e) => void handleSubmitNote(e, 'decision')}
+                      >
+                        <div className="sm-form-row">
+                          <select
+                            className="sm-select"
+                            name="kind"
+                            aria-label="Note Kind"
+                            value={decisionKind}
+                            onChange={(e) =>
+                              setDecisionKind(e.target.value as 'DECISION' | 'CONTRACT')
+                            }
+                          >
+                            <option value="DECISION">Decision</option>
+                            <option value="CONTRACT">Contract / Invariant</option>
+                          </select>
+                          <input
+                            className="sm-field"
+                            name="symbol"
+                            placeholder="Topic or symbol (e.g. oauth.pkce)"
+                            value={noteSymbol}
+                            onChange={(e) => {
+                              setNoteSymbol(e.target.value);
+                              if (composerValidation) setComposerValidation(null);
+                            }}
+                            required
+                          />
+                          <input
+                            className="sm-field"
+                            name="scope"
+                            placeholder={`File or scope (default: ${issueKey})`}
+                            value={noteScope}
+                            onChange={(e) => setNoteScope(e.target.value)}
+                          />
+                        </div>
+                        <textarea
+                          className="sm-textarea"
+                          name="statement"
+                          rows={2}
+                          placeholder="Describe the architectural decision or contract rule..."
+                          value={noteStatement}
+                          onChange={(e) => {
+                            setNoteStatement(e.target.value);
+                            if (composerValidation) setComposerValidation(null);
+                          }}
+                          required
+                        />
+                        {composerValidation ? (
+                          <div
+                            role="alert"
+                            className="sm-composer-hint"
+                            style={{ color: 'var(--sm-blocked)', fontWeight: 500 }}
+                          >
+                            <AlertTriangle size={12} aria-hidden="true" /> {composerValidation}
+                          </div>
+                        ) : (
+                          (!noteSymbol.trim() || !noteStatement.trim()) && (
+                            <div className="sm-composer-hint">
+                              Required: topic/symbol and clear rule · Contradictory rules are
+                              flagged automatically.
+                            </div>
+                          )
+                        )}
+                        <div className="sm-narrow-stack">
+                          <div className="sm-actions">
+                            <button type="submit" className="sm-btn sm-btn-primary" disabled={busy}>
+                              {busyAction === 'save-decision' ? (
+                                <>
+                                  <Loader2 size={13} className="sm-spin" aria-hidden="true" />
+                                  Saving…
+                                </>
+                              ) : (
+                                <>
+                                  <BookmarkCheck size={13} aria-hidden="true" /> Save Decision
+                                </>
+                              )}
+                            </button>
+                            <button
+                              type="button"
+                              className="sm-btn sm-btn-subtle"
+                              disabled={busy}
+                              onClick={requestCloseComposer}
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                          <span className="sm-composer-hint">
+                            Press <Keycap>Esc</Keycap> to cancel
+                          </span>
+                        </div>
+                      </form>
+                    )}
+
+                    {composerMode === 'evidence' && (
+                      <form
+                        data-testid="composer-form-evidence"
+                        className="sm-composer-form"
+                        onSubmit={(e) => void handleSubmitEvidence(e)}
+                      >
+                        <div className="sm-form-row">
+                          {(state?.acceptance_criteria.length ?? 0) > 0 ? (
+                            <select
+                              className="sm-select"
+                              name="ac_id"
+                              aria-label="Acceptance Criterion"
+                              value={evidenceAcId}
+                              onChange={(e) => {
+                                setEvidenceAcId(e.target.value);
+                                if (composerValidation) setComposerValidation(null);
+                              }}
+                            >
+                              {state!.acceptance_criteria.map((ac) => (
+                                <option key={ac.id} value={ac.id}>
+                                  {ac.id} — {ac.text.slice(0, 60)}
+                                </option>
+                              ))}
+                            </select>
+                          ) : (
+                            <input
+                              className="sm-field"
+                              name="ac_id"
+                              placeholder="AC-1"
+                              value={evidenceAcId}
+                              onChange={(e) => {
+                                setEvidenceAcId(e.target.value);
+                                if (composerValidation) setComposerValidation(null);
+                              }}
+                              required
+                            />
+                          )}
+                          <select
+                            className="sm-select"
+                            name="test_result"
+                            aria-label="Verification Result"
+                            value={evidenceTestResult}
+                            onChange={(e) =>
+                              setEvidenceTestResult(e.target.value as 'PASS' | 'FAIL' | 'SKIPPED')
+                            }
+                          >
+                            <option value="PASS">PASS</option>
+                            <option value="FAIL">FAIL</option>
+                            <option value="SKIPPED">SKIPPED</option>
+                          </select>
+                          <input
+                            className="sm-field"
+                            name="artifact_ref"
+                            placeholder="Proof reference (e.g. tests/auth.test.ts#L42)"
+                            value={evidenceArtifactRef}
+                            onChange={(e) => setEvidenceArtifactRef(e.target.value)}
+                          />
+                        </div>
+                        <textarea
+                          className="sm-textarea"
+                          name="statement"
+                          rows={2}
+                          placeholder="What was verified for this Acceptance Criterion?"
+                          value={evidenceClaim}
+                          onChange={(e) => {
+                            setEvidenceClaim(e.target.value);
+                            if (composerValidation) setComposerValidation(null);
+                          }}
+                          required
+                        />
+                        <input
+                          className="sm-field"
+                          name="test_command"
+                          placeholder="Optional command run (e.g. npm test)"
+                          value={evidenceTestCommand}
+                          onChange={(e) => setEvidenceTestCommand(e.target.value)}
+                        />
+                        {composerValidation ? (
+                          <div
+                            role="alert"
+                            className="sm-composer-hint"
+                            style={{ color: 'var(--sm-blocked)', fontWeight: 500 }}
+                          >
+                            <AlertTriangle size={12} aria-hidden="true" /> {composerValidation}
+                          </div>
+                        ) : (
+                          (!evidenceAcId.trim() || !evidenceClaim.trim()) && (
+                            <div className="sm-composer-hint">
+                              Required: Acceptance Criterion and verification claim · Updates
+                              coverage immediately.
+                            </div>
+                          )
+                        )}
+                        <div className="sm-narrow-stack">
+                          <div className="sm-actions">
+                            <button type="submit" className="sm-btn sm-btn-primary" disabled={busy}>
+                              {busyAction === 'save-evidence' ? (
+                                <>
+                                  <Loader2 size={13} className="sm-spin" aria-hidden="true" />
+                                  Saving…
+                                </>
+                              ) : (
+                                <>
+                                  <ClipboardCheck size={13} aria-hidden="true" /> Record
+                                  Verification Proof
+                                </>
+                              )}
+                            </button>
+                            <button
+                              type="button"
+                              className="sm-btn sm-btn-subtle"
+                              disabled={busy}
+                              onClick={requestCloseComposer}
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                          <span className="sm-composer-hint">
+                            Press <Keycap>Esc</Keycap> to cancel
+                          </span>
+                        </div>
+                      </form>
+                    )}
+                  </motion.div>
+                )}
+              </AnimatePresence>
             </div>
-          )}
-        </div>
           </motion.section>
         )}
 
@@ -2206,24 +2270,24 @@ export const IssuePanelView: React.FC<IssuePanelViewProps> = ({ issueKey }) => {
             initial={{ opacity: 0, y: 4 }}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -4 }}
-            transition={{ duration: 0.15, ease: [0.22, 1, 0.36, 1] }}
+            transition={SPRING_SOFT}
           >
 
         {/* Handoff Timeline Strip */}
         <div className="sm-card sm-card-white sm-mb-12">
           <div className="sm-card-title sm-narrow-stack">
             <span className="sm-section-title">
-              <GitFork size={14} /> Agent Handoff Timeline
+              <GitFork size={14} aria-hidden="true" /> Agent Handoff Timeline
             </span>
             <div className="sm-actions">
-              {activeUnexpiredLease && <span className="sm-pill sm-pill-pass">Active Session</span>}
+              {activeUnexpiredLease && <StatusPill tone="pass">Active Session</StatusPill>}
               <span className="sm-meta-text">{timelineNodes.length} recorded step(s)</span>
             </div>
           </div>
           <div data-testid="handoff-timeline-strip" className="sm-timeline-strip">
             {timelineNodes.length === 0 ? (
               <div className="sm-empty-state" style={{ width: '100%' }}>
-                <GitFork size={14} />
+                <GitFork size={14} aria-hidden="true" />
                 <span>
                   No agent checkpoints or active locks yet. Handoffs across Cursor, Claude Code,
                   Antigravity, and reviewers appear chronologically here as work progresses.
@@ -2245,21 +2309,17 @@ export const IssuePanelView: React.FC<IssuePanelViewProps> = ({ issueKey }) => {
                           <ActorBadgeIcon actor={node.actorLabel} />
                           <span>{node.actorLabel}</span>
                         </span>
-                        <span
-                          className={
-                            node.isActiveLock ? 'sm-pill sm-pill-pass' : 'sm-pill sm-pill-brand'
-                          }
-                        >
-                          {node.stepBadge}
-                        </span>
+                        <StatusPill tone={node.isActiveLock ? 'pass' : 'brand'}>
+                          {node.isActiveLock ? 'Active Lock' : node.stepBadge}
+                        </StatusPill>
                       </div>
                       <div className="sm-timeline-summary">{node.summary}</div>
                       {node.nextStep && (
                         <div
                           className="sm-meta-text"
                           style={{
-                            paddingTop: 5,
-                            borderTop: '1px solid var(--sm-border)',
+                            paddingTop: 6,
+                            borderTop: '1px solid var(--sm-hairline)',
                             color: 'var(--sm-muted)'
                           }}
                         >
@@ -2314,12 +2374,12 @@ export const IssuePanelView: React.FC<IssuePanelViewProps> = ({ issueKey }) => {
               <Ban size={14} /> Known Dead-Ends &amp; Memory Guardrails
             </span>
             <div className="sm-actions">
-              <span className="sm-pill sm-pill-blocked">{deadEnds.length} Dead-Ends</span>
-              <span className="sm-pill sm-pill-brand">{activeDecisions.length} Rules</span>
+              <StatusPill tone="blocked">{deadEnds.length} Dead-Ends</StatusPill>
+              <StatusPill tone="brand">{activeDecisions.length} Rules</StatusPill>
               {invalidatedAtoms.length > 0 && (
-                <span className="sm-pill sm-pill-neutral">
+                <StatusPill tone="neutral" dot={false}>
                   {invalidatedAtoms.length} Invalidated
-                </span>
+                </StatusPill>
               )}
             </div>
           </div>
@@ -2366,10 +2426,11 @@ export const IssuePanelView: React.FC<IssuePanelViewProps> = ({ issueKey }) => {
                 type="search"
                 className="sm-search-input"
                 aria-label="Search ticket memory"
-                placeholder="Search symbol, scope, or text... (press /)"
+                placeholder="Search symbol, scope, or text..."
                 value={atomSearch}
                 onChange={(e) => setAtomSearch(e.target.value)}
               />
+              {!atomSearch && <Keycap className="sm-search-kbd">/</Keycap>}
             </div>
           </div>
 
@@ -2537,7 +2598,7 @@ export const IssuePanelView: React.FC<IssuePanelViewProps> = ({ issueKey }) => {
             initial={{ opacity: 0, y: 4 }}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -4 }}
-            transition={{ duration: 0.15, ease: [0.22, 1, 0.36, 1] }}
+            transition={SPRING_SOFT}
           >
         {/* Linked Tickets Map + Reopen Root-Cause Review */}
         <div className="sm-workspace-grid">
@@ -2559,17 +2620,13 @@ export const IssuePanelView: React.FC<IssuePanelViewProps> = ({ issueKey }) => {
           <div ref={autopsyCardRef} className="sm-card">
             <div className="sm-card-title sm-narrow-stack">
               <span className="sm-section-title">
-                <History size={14} /> Reopen Root-Cause Review
+                <History size={14} aria-hidden="true" /> Reopen Root-Cause Review
               </span>
               <div className="sm-actions">
                 {displayedAutopsy && (
-                  <span
-                    className={
-                      previewAutopsy ? 'sm-pill sm-pill-drift' : 'sm-pill sm-pill-neutral'
-                    }
-                  >
+                  <StatusPill tone={previewAutopsy ? 'drift' : 'neutral'} dot={Boolean(previewAutopsy)}>
                     {previewAutopsy ? 'Preview' : 'Saved'}
-                  </span>
+                  </StatusPill>
                 )}
                 {previewAutopsy ? (
                   <Tooltip content="Dismiss the dry-run autopsy preview." align="end">
@@ -2632,17 +2689,17 @@ export const IssuePanelView: React.FC<IssuePanelViewProps> = ({ issueKey }) => {
                 <motion.div
                   key={previewAutopsy ? 'autopsy-preview' : `autopsy-saved-${displayedAutopsy.triggered_at ?? 'latest'}`}
                   className="sm-col-stack"
-                  style={{ gap: 8 }}
+                  style={{ gap: 10 }}
                   initial={{ opacity: 0, y: -4 }}
                   animate={{ opacity: 1, y: 0 }}
                   exit={{ opacity: 0, y: -4 }}
-                  transition={{ duration: 0.15 }}
+                  transition={SPRING_SOFT}
                 >
                   <div className="sm-card-sunken">
-                    <div className="sm-narrow-stack" style={{ marginBottom: 4 }}>
-                      <span className="sm-pill sm-pill-brand">
+                    <div className="sm-narrow-stack" style={{ marginBottom: 6 }}>
+                      <StatusPill tone="brand" dot={false}>
                         {displayedAutopsy.from_status} → {displayedAutopsy.to_status}
-                      </span>
+                      </StatusPill>
                       {displayedAutopsy.triggered_at && (
                         <span className="sm-meta-text">
                           {formatCompactTime(displayedAutopsy.triggered_at, nowMs)}
@@ -2654,7 +2711,7 @@ export const IssuePanelView: React.FC<IssuePanelViewProps> = ({ issueKey }) => {
 
                   <ul className="sm-list">
                     {displayedAutopsy.lanes.map((lane) => {
-                      const borderAccent =
+                      const laneAccent =
                         lane.severity === 'HIGH'
                           ? 'var(--sm-blocked-bold)'
                           : lane.severity === 'MEDIUM'
@@ -2663,22 +2720,22 @@ export const IssuePanelView: React.FC<IssuePanelViewProps> = ({ issueKey }) => {
                       return (
                         <li
                           key={lane.lane}
-                          className="sm-list-item"
-                          style={{ borderLeft: `3px solid ${borderAccent}` }}
+                          className="sm-list-item sm-lane-item"
+                          style={{ ['--sm-lane-accent' as string]: laneAccent }}
                         >
                           <div className="sm-composer-bar" style={{ marginBottom: 4 }}>
                             <strong>{formatAutopsyLaneLabel(lane.lane)}</strong>
-                            <span
-                              className={
+                            <StatusPill
+                              tone={
                                 lane.severity === 'HIGH'
-                                  ? 'sm-pill sm-pill-blocked'
+                                  ? 'blocked'
                                   : lane.severity === 'MEDIUM'
-                                    ? 'sm-pill sm-pill-drift'
-                                    : 'sm-pill sm-pill-pass'
+                                    ? 'drift'
+                                    : 'pass'
                               }
                             >
-                              {lane.severity}
-                            </span>
+                              {lane.severity.charAt(0) + lane.severity.slice(1).toLowerCase()}
+                            </StatusPill>
                           </div>
                           {lane.findings.length > 1 ? (
                             <ul
@@ -2686,7 +2743,7 @@ export const IssuePanelView: React.FC<IssuePanelViewProps> = ({ issueKey }) => {
                                 margin: 0,
                                 paddingLeft: 16,
                                 color: 'var(--sm-muted)',
-                                fontSize: 12
+                                fontSize: 12.5
                               }}
                             >
                               {lane.findings.map((finding, idx) => (
@@ -2704,13 +2761,13 @@ export const IssuePanelView: React.FC<IssuePanelViewProps> = ({ issueKey }) => {
                   {displayedAutopsy.recommended_actions.length > 0 && (
                     <div className="sm-card-sunken">
                       <div className="sm-meta-text" style={{ fontWeight: 600, marginBottom: 4 }}>
-                        RECOMMENDED NEXT STEPS
+                        Recommended next steps
                       </div>
                       <ul
                         style={{
                           margin: 0,
                           paddingLeft: 16,
-                          fontSize: 12,
+                          fontSize: 12.5,
                           color: 'var(--sm-text)'
                         }}
                       >
@@ -2743,14 +2800,14 @@ export const IssuePanelView: React.FC<IssuePanelViewProps> = ({ issueKey }) => {
         )}
       </AnimatePresence>
 
-      {/* Collapsed-by-default Engine Details Disclosure */}
-      <details className="sm-card sm-card-white sm-details" data-testid="engine-details">
+      {/* Quiet Collapsed-by-default Engine Details Footer */}
+      <details className="sm-details" data-testid="engine-details">
         <summary>
           <span className="sm-title-group">
-            <SlidersHorizontal size={13} />
+            <SlidersHorizontal size={13} aria-hidden="true" />
             <span>Engine Details · Vector Clock, Token Compression &amp; Raw Kernel Payload</span>
           </span>
-          <ChevronDown size={14} />
+          <ChevronDown size={14} aria-hidden="true" />
         </summary>
         <div className="sm-card-title">
           <div className="sm-actions">
@@ -2778,10 +2835,24 @@ export const IssuePanelView: React.FC<IssuePanelViewProps> = ({ issueKey }) => {
             </select>
             <button
               type="button"
-              className="sm-btn sm-btn-compact"
+              className={`sm-btn sm-btn-compact ${
+                copiedKey === 'lens-payload' ? 'sm-btn-copied' : ''
+              }`.trim()}
               onClick={() => void copyText('lens-payload', 'Agent Handoff Payload', lensText)}
             >
-              {copiedKey === 'lens-payload' ? <Check size={13} /> : <Copy size={13} />}
+              {copiedKey === 'lens-payload' ? (
+                <motion.span
+                  key="lens-check"
+                  initial={{ scale: 0.6, opacity: 0 }}
+                  animate={{ scale: 1, opacity: 1 }}
+                  transition={SPRING_TACTILE}
+                  style={{ display: 'inline-flex', alignItems: 'center' }}
+                >
+                  <Check size={13} strokeWidth={2.4} aria-hidden="true" />
+                </motion.span>
+              ) : (
+                <Copy size={13} aria-hidden="true" />
+              )}
               {copiedKey === 'lens-payload' ? 'Copied' : 'Copy Payload'}
             </button>
           </div>

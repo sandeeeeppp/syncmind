@@ -1,7 +1,9 @@
 import React, { useId, useState } from 'react';
 import { token } from '@atlaskit/tokens';
+import { AnimatePresence, motion } from 'motion/react';
 import { AlertTriangle, ExternalLink, FileText, GitBranch, Ticket, User } from 'lucide-react';
 import type { GraphNeighbor, IssueIndexSummary, NeighborCollision } from '../types';
+import { SPRING_SOFT } from './UiPrimitives';
 
 interface BlastRadiusSvgProps {
   centerKey: string;
@@ -722,13 +724,13 @@ export const BlastRadiusSvg: React.FC<BlastRadiusSvgProps> = ({
         viewBox={`${vbX.toFixed(1)} ${vbY.toFixed(1)} ${vbW.toFixed(1)} ${vbH.toFixed(1)}`}
         role="img"
         aria-label={`Linked tickets dependency map for ${centerLabel}`}
-        style={{ display: 'block', borderRadius: 4, maxHeight: 390 }}
+        style={{ display: 'block', borderRadius: 10, maxHeight: 390 }}
       >
         <defs>
           <pattern
             id={`sm-grid-${uid}`}
-            width="20"
-            height="20"
+            width="22"
+            height="22"
             patternUnits="userSpaceOnUse"
           >
             <circle
@@ -736,7 +738,7 @@ export const BlastRadiusSvg: React.FC<BlastRadiusSvgProps> = ({
               cy="2"
               r="1"
               fill={token('color.border', '#DFE1E6')}
-              opacity="0.65"
+              opacity="0.42"
             />
           </pattern>
           <marker
@@ -874,11 +876,12 @@ export const BlastRadiusSvg: React.FC<BlastRadiusSvgProps> = ({
                   y={-NODE_H / 2 - 4}
                   width={NODE_W + 8}
                   height={NODE_H + 8}
-                  rx={9}
+                  rx={13}
                   fill="none"
                   stroke={token('color.border.danger', '#C9372C')}
-                  strokeWidth={1.3}
+                  strokeWidth={1.2}
                   strokeDasharray="4 3"
+                  opacity={0.78}
                 />
               )}
 
@@ -887,40 +890,42 @@ export const BlastRadiusSvg: React.FC<BlastRadiusSvgProps> = ({
                 y={-NODE_H / 2}
                 width={NODE_W}
                 height={NODE_H}
-                rx={6}
+                rx={10}
                 fill={cardBg}
                 stroke={borderColor}
-                strokeWidth={isSelected || n.kind === 'center' ? 1.8 : 1.1}
+                strokeWidth={isSelected || n.kind === 'center' ? 1.6 : 1}
               />
 
-              {/* Left semantic color bar */}
+              {/* Soft inset semantic accent pill */}
               <rect
-                x={-NODE_W / 2}
-                y={-NODE_H / 2}
-                width={4}
-                height={NODE_H}
-                rx={2}
+                x={-NODE_W / 2 + 5}
+                y={-NODE_H / 2 + 9}
+                width={3}
+                height={NODE_H - 18}
+                rx={1.5}
                 fill={accent}
+                opacity={0.85}
               />
 
-              <foreignObject x={-NODE_W / 2 + 10} y={-NODE_H / 2 + 7} width={16} height={16}>
+              <foreignObject x={-NODE_W / 2 + 13} y={-NODE_H / 2 + 7} width={16} height={16}>
                 <div style={{ display: 'flex', alignItems: 'center', height: '100%' }}>
                   {renderNodeGlyph(n)}
                 </div>
               </foreignObject>
 
               <text
-                x={-NODE_W / 2 + 28}
+                x={-NODE_W / 2 + 31}
                 y={-3}
                 textAnchor="start"
-                fontSize="11"
+                fontSize="10.5"
                 fontWeight="600"
+                fontFamily="'Atlassian Mono', ui-monospace, SFMono-Regular, Menlo, monospace"
                 fill={token('color.text', '#172B4D')}
               >
                 {displayLabel}
               </text>
               <text
-                x={-NODE_W / 2 + 11}
+                x={-NODE_W / 2 + 13}
                 y={13}
                 textAnchor="start"
                 fontSize="9.5"
@@ -967,42 +972,56 @@ export const BlastRadiusSvg: React.FC<BlastRadiusSvgProps> = ({
         </div>
       )}
 
-      {selectedNode ? (
-        <div className="sm-node-inspector">
-          <div className="sm-node-inspector-head">
-            <div className="sm-title-group">
-              {renderNodeGlyph(selectedNode)}
-              <strong>{selectedNode.label}</strong>
-              <span className={nodePillClass(selectedNode)}>
-                {normalizeLabelText(selectedNode.sub)}
-              </span>
+      <AnimatePresence mode="wait" initial={false}>
+        {selectedNode ? (
+          <motion.div
+            key={`inspector-${selectedNode.id}`}
+            className="sm-node-inspector"
+            initial={{ opacity: 0, y: 6 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: 4 }}
+            transition={SPRING_SOFT}
+          >
+            <div className="sm-node-inspector-head">
+              <div className="sm-title-group">
+                {renderNodeGlyph(selectedNode)}
+                <span className="sm-key-badge">{selectedNode.label}</span>
+                <span className={nodePillClass(selectedNode)}>
+                  <span className="sm-pill-dot" aria-hidden="true" />
+                  {normalizeLabelText(selectedNode.sub)}
+                </span>
+              </div>
+              {selectedNode.entityType === 'jira_issue' &&
+                selectedNode.id !== centerKey &&
+                onOpenIssue && (
+                  <button
+                    type="button"
+                    className="sm-node-open-btn"
+                    onClick={() => onOpenIssue(selectedNode.id)}
+                  >
+                    Open Ticket
+                    <ExternalLink size={12} aria-hidden="true" />
+                  </button>
+                )}
             </div>
-            {selectedNode.entityType === 'jira_issue' &&
-              selectedNode.id !== centerKey &&
-              onOpenIssue && (
-                <button
-                  type="button"
-                  className="sm-node-open-btn"
-                  onClick={() => onOpenIssue(selectedNode.id)}
-                >
-                  Open Ticket
-                  <ExternalLink size={12} />
-                </button>
-              )}
-          </div>
-          {selectedNode.details.map((line, i) => (
-            <div key={i} className="sm-subtitle">
-              {line}
+            {selectedNode.details.map((line, i) => (
+              <div key={i} className="sm-subtitle">
+                {line}
+              </div>
+            ))}
+          </motion.div>
+        ) : (
+          !isEmptyAlertFilter && (
+            <div
+              key="inspector-hint"
+              className="sm-meta-text"
+              style={{ marginTop: 8, display: 'flex', alignItems: 'center', gap: 6 }}
+            >
+              <GitBranch size={12} aria-hidden="true" /> Hover to highlight dependency paths, or click any node to inspect details.
             </div>
-          ))}
-        </div>
-      ) : (
-        !isEmptyAlertFilter && (
-          <div className="sm-meta-text" style={{ marginTop: 6, display: 'flex', alignItems: 'center', gap: 5 }}>
-            <GitBranch size={12} /> Hover to highlight dependency paths, or click any node to inspect details.
-          </div>
-        )
-      )}
+          )
+        )}
+      </AnimatePresence>
     </div>
   );
 };
