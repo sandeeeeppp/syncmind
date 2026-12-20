@@ -1,3 +1,5 @@
+import fs from 'node:fs';
+import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 
 const kvsSim = vi.hoisted(() => {
@@ -112,7 +114,12 @@ import {
   type IssueMemoryState,
   type MemoryAtom
 } from '../src/kernel';
-import { SyncMindService } from '../src/service/syncmind-service';
+import { buildConfidenceReceiptAdf, SyncMindService } from '../src/service/syncmind-service';
+import {
+  formatNeighborNodeLabel,
+  formatNeighborNodeTooltip,
+  getControlPlaneClarityBanner
+} from '../static/syncmind-ui/src/utils/clarity';
 import {
   createBlankIssueState,
   ForgeKvsStore,
@@ -1963,5 +1970,227 @@ describe('Adversarial 9: Conjunction/Abbreviation/Curly-Quote Polarity, Multi-Re
     const finalState = (await repo.getIssueState('SYNC-99'))!;
     expect(finalState.redaction_stats.total_redactions).toBeGreaterThanOrEqual(1);
     expect(JSON.stringify(finalState)).not.toContain(fakeResolveSecret);
+  });
+});
+
+describe('Adversarial 8: Judge Audit Hardening (Verdict Monotonicity, Human Evidence Clock, UI Polish & Scopes)', () => {
+  it('enforces server-side verdict monotonicity in writeShadowVerdict and refuses to wipe drift flags unless deterministic baseReceipt is PASS', async () => {
+    const store = new MemoryKvsStore();
+    const repo = new SyncMindRepository(store);
+    const client = new AdversarialAtlassianClient();
+    const svc = new SyncMindService(repo, client);
+
+    // Hydrate issue with 2 required ACs (AC-1, AC-2) and zero evidence -> deterministic BLOCKED
+    await svc.preflight({ issueKey: 'SYNC-101', passport: PASSPORT_A });
+    await svc.flagDrift({
+      issueKey: 'SYNC-101',
+      reason: 'Confluence ADR v2 changed token rotation rule',
+      severity: 'HIGH',
+      passport: PASSPORT_B
+    });
+
+    // 1. Untrusted caller/LLM tries to force PASS on BLOCKED issue -> MUST clamp to BLOCKED & keep drift flag unresolved
+    const blockedAttempt = await svc.writeShadowVerdict({
+      issueKey: 'SYNC-101',
+      verdict: 'PASS',
+      rationale: 'Looks good to me (spoofed PASS)',
+      passport: PASSPORT_B
+    });
+    expect(blockedAttempt.confidence_receipt.verdict).toBe('BLOCKED');
+    expect(blockedAttempt.confidence_receipt.summary).toContain('clamped from requested PASS');
+    const afterBlocked = (await repo.getIssueState('SYNC-101'))!;
+    expect(afterBlocked.drift_flags.some((f) => !f.resolved && f.severity === 'HIGH')).toBe(true);
+
+    // 2. Verify only AC-1 (50% coverage, AC-2 missing, HIGH drift active) -> deterministic DRIFT
+    await svc.submitHumanEvidence({
+      issueKey: 'SYNC-101',
+      evidence: [
+        {
+          ac_id: 'AC-1',
+          claim: 'Lease checks verified',
+          artifact_ref: 'tests/lease.test.ts#L10',
+          test_result: 'PASS',
+          confidence: 0.95
+        }
+      ],
+      passport: PASSPORT_A
+    });
+
+    // Caller tries to force PASS on DRIFT issue -> MUST clamp to DRIFT & preserve unresolved drift flags
+    const driftAttempt = await svc.writeShadowVerdict({
+      issueKey: 'SYNC-101',
+      verdict: 'PASS',
+      rationale: 'Ignoring missing AC-2 and HIGH drift',
+      passport: PASSPORT_B
+    });
+    expect(driftAttempt.confidence_receipt.verdict).toBe('DRIFT');
+    const afterDrift = (await repo.getIssueState('SYNC-101'))!;
+    expect(afterDrift.drift_flags.some((f) => !f.resolved)).toBe(true);
+
+    // 3. Even with 100% AC coverage, an active HIGH drift flag keeps baseReceipt at DRIFT -> cannot spoof PASS
+    await svc.submitHumanEvidence({
+      issueKey: 'SYNC-101',
+      evidence: [
+        {
+          ac_id: 'AC-2',
+          claim: 'Guardrails verified',
+          artifact_ref: 'tests/guardrails.test.ts#L20',
+          test_result: 'PASS',
+          confidence: 0.96
+        }
+      ],
+      passport: PASSPORT_A
+    });
+    const highDriftStillBlocksPass = await svc.writeShadowVerdict({
+      issueKey: 'SYNC-101',
+      verdict: 'PASS',
+      rationale: 'Trying to clear unresolved HIGH drift via PASS',
+      passport: PASSPORT_B
+    });
+    expect(highDriftStillBlocksPass.confidence_receipt.verdict).toBe('DRIFT');
+    expect((await repo.getIssueState('SYNC-101'))!.drift_flags.some((f) => !f.resolved)).toBe(true);
+
+    // 4. On a clean 100%-verified issue (zero HIGH drift, fresh J/C), caller CAN downgrade PASS -> DRIFT or BLOCKED,
+    // and only PASS + baseReceipt PASS resolves remaining non-HIGH drift flags
+    await svc.preflight({ issueKey: 'SYNC-102', passport: PASSPORT_A });
+    await svc.flagDrift({
+      issueKey: 'SYNC-102',
+      reason: 'Minor formatting note',
+      severity: 'MEDIUM',
+      passport: PASSPORT_B
+    });
+    await svc.submitHumanEvidence({
+      issueKey: 'SYNC-102',
+      evidence: [
+        { ac_id: 'AC-1', claim: 'AC-1 ok', artifact_ref: 't1', test_result: 'PASS', confidence: 0.98 },
+        { ac_id: 'AC-2', claim: 'AC-2 ok', artifact_ref: 't2', test_result: 'PASS', confidence: 0.98 }
+      ],
+      passport: PASSPORT_A
+    });
+    const downgraded = await svc.writeShadowVerdict({
+      issueKey: 'SYNC-102',
+      verdict: 'DRIFT',
+      rationale: 'Auditor manually requests follow-up',
+      passport: PASSPORT_B
+    });
+    expect(downgraded.confidence_receipt.verdict).toBe('DRIFT');
+    expect((await repo.getIssueState('SYNC-102'))!.drift_flags.some((f) => !f.resolved)).toBe(true);
+
+    const legitimatePass = await svc.writeShadowVerdict({
+      issueKey: 'SYNC-102',
+      verdict: 'PASS',
+      rationale: 'All ACs verified at current clock',
+      passport: PASSPORT_B
+    });
+    expect(legitimatePass.confidence_receipt.verdict).toBe('PASS');
+    expect((await repo.getIssueState('SYNC-102'))!.drift_flags.every((f) => f.resolved)).toBe(true);
+  });
+
+  it('submitHumanEvidence evaluates Confidence Receipt at nextClock with zero false-positive stale=[A]', async () => {
+    const store = new MemoryKvsStore();
+    const repo = new SyncMindRepository(store);
+    const svc = new SyncMindService(repo, new AdversarialAtlassianClient());
+
+    await svc.preflight({ issueKey: 'SYNC-103', passport: PASSPORT_A });
+
+    // Partial submission (1 of 2 ACs -> DRIFT) must NEVER report stale=[A]
+    const partialRes = await svc.submitHumanEvidence({
+      issueKey: 'SYNC-103',
+      evidence: [
+        {
+          ac_id: 'AC-1',
+          claim: 'Verified AC-1 in Jira UI',
+          artifact_ref: 'tests/ac1.test.ts',
+          test_result: 'PASS',
+          confidence: 0.95
+        }
+      ],
+      passport: PASSPORT_A
+    });
+    expect(partialRes.confidence_receipt.stale_dimensions).not.toContain('A');
+    expect(partialRes.confidence_receipt.summary).not.toContain('stale=[A]');
+    expect(partialRes.confidence_receipt.clock_at_audit.A).toBe(partialRes.clock.A);
+
+    // Complete submission (both ACs -> PASS) produces clean native ADF without stale=[A] or markdown codeBlock
+    const fullRes = await svc.submitHumanEvidence({
+      issueKey: 'SYNC-103',
+      evidence: [
+        {
+          ac_id: 'AC-2',
+          claim: 'Verified AC-2 in Jira UI',
+          artifact_ref: 'tests/ac2.test.ts',
+          test_result: 'PASS',
+          confidence: 0.95
+        }
+      ],
+      passport: PASSPORT_A
+    });
+    expect(fullRes.confidence_receipt.verdict).toBe('PASS');
+    expect(fullRes.confidence_receipt.stale_dimensions).toEqual([]);
+    expect(fullRes.confidence_receipt.summary).not.toContain('stale=[A]');
+
+    const { adf } = buildConfidenceReceiptAdf('SYNC-103', fullRes.state, fullRes.confidence_receipt);
+    const adfContent = (adf.content ?? []) as Array<{ type?: string }>;
+    expect(adfContent.some((n) => n.type === 'codeBlock')).toBe(false);
+    expect(JSON.stringify(adf)).not.toContain('stale=[A]');
+  });
+
+  it('BlastRadiusSvg renders human contributor display names instead of raw Atlassian accountIds, and UI/manifest polish holds', () => {
+    const userNode = {
+      key: '712020:c7bf442a-1234-5678-9abc-def012345678',
+      type: 'user' as const,
+      title: 'Sandeep Saikia',
+      source: 'twg' as const
+    };
+    const label = formatNeighborNodeLabel(userNode);
+    const tooltip1 = formatNeighborNodeTooltip(userNode, 1);
+    const tooltip2 = formatNeighborNodeTooltip(userNode, 2);
+
+    expect(label).toBe('Sandeep Saikia');
+    expect(label).not.toContain('712020:');
+    expect(tooltip1).toContain('Sandeep Saikia');
+    expect(tooltip1).not.toContain('712020:');
+    expect(tooltip2).toContain('Sandeep Saikia');
+    expect(tooltip2).not.toContain('712020:');
+
+    // Fallback to key only when title is blank
+    expect(formatNeighborNodeLabel({ key: '712020:fallback', type: 'user', title: '   ' })).toBe('712020:fallback');
+
+    // Jira issue and Confluence ADR labels unchanged
+    expect(formatNeighborNodeLabel({ key: 'KAN-2', type: 'jira_issue', title: 'Sibling' })).toBe('KAN-2');
+    expect(formatNeighborNodeLabel({ key: '851969', type: 'confluence_page', title: 'DR-001' })).toBe('ADR #851969');
+
+    // Control plane pluralization (singular "needs" vs plural "need")
+    const singularBanner = getControlPlaneClarityBanner(
+      { total_issues: 1, active_leases: 0, total_dead_ends: 1, drift_or_blocked: 1, total_reopens: 0 },
+      'KAN',
+      false
+    );
+    expect(singularBanner.headline).toContain('1 ticket in KAN needs attention');
+
+    const pluralBanner = getControlPlaneClarityBanner(
+      { total_issues: 2, active_leases: 0, total_dead_ends: 1, drift_or_blocked: 2, total_reopens: 0 },
+      'KAN',
+      false
+    );
+    expect(pluralBanner.headline).toContain('2 tickets in KAN need attention');
+
+    // Structural wiring checks on UI components & least-privilege manifest
+    const blastSrc = fs.readFileSync(
+      path.resolve(__dirname, '..', 'static/syncmind-ui/src/components/BlastRadiusSvg.tsx'),
+      'utf8'
+    );
+    expect(blastSrc).toContain('formatNeighborNodeLabel(n)');
+    expect(blastSrc).toContain('formatNeighborNodeTooltip(n,');
+
+    const bylineSrc = fs.readFileSync(
+      path.resolve(__dirname, '..', 'src/frontend/confluence-byline.tsx'),
+      'utf8'
+    );
+    expect(bylineSrc).toContain('<Strong>Linked Issues:</Strong>');
+    expect(bylineSrc).toContain('<Badge appearance="primary">{statuses.length}</Badge>');
+
+    const manifestSrc = fs.readFileSync(path.resolve(__dirname, '..', 'manifest.yml'), 'utf8');
+    expect(manifestSrc).not.toContain('read:graph:team:atlassian');
   });
 });

@@ -244,6 +244,17 @@ export function buildConfidenceReceiptAdf(
   };
 }
 
+const VERDICT_SEVERITY: Record<AuditVerdict | 'UNAUDITED', number> = {
+  PASS: 0,
+  UNAUDITED: 1,
+  DRIFT: 2,
+  BLOCKED: 3
+};
+
+function stricterVerdict(a: AuditVerdict, b: AuditVerdict): AuditVerdict {
+  return (VERDICT_SEVERITY[a] ?? 0) >= (VERDICT_SEVERITY[b] ?? 0) ? a : b;
+}
+
 export class SyncMindService {
   constructor(
     private readonly repo: SyncMindRepository = new SyncMindRepository(),
@@ -1034,19 +1045,27 @@ export class SyncMindService {
         });
 
         const sanitizedRationale = redactDeep(String(input.rationale ?? '').trim()).value;
-        const finalVerdict: AuditVerdict = input.verdict;
+        const requestedVerdict: AuditVerdict =
+          input.verdict && Object.prototype.hasOwnProperty.call(VERDICT_SEVERITY, input.verdict)
+            ? input.verdict
+            : baseReceipt.verdict;
+        const finalVerdict: AuditVerdict = stricterVerdict(baseReceipt.verdict, requestedVerdict);
+        const clampNote =
+          finalVerdict !== requestedVerdict
+            ? ` [clamped from requested ${requestedVerdict} by deterministic kernel]`
+            : '';
         const nextReceipt: ConfidenceReceipt = {
           ...baseReceipt,
           verdict: finalVerdict,
-          summary: `${finalVerdict}: ${sanitizedRationale} | ${baseReceipt.summary}`
+          summary: `${finalVerdict}: ${sanitizedRationale}${clampNote} | ${baseReceipt.summary}`
         };
 
+        const canResolveDriftFlags = baseReceipt.verdict === 'PASS' && finalVerdict === 'PASS';
         const nextState: IssueMemoryState = {
           ...state,
-          drift_flags:
-            finalVerdict === 'PASS'
-              ? state.drift_flags.map((f) => (f.resolved ? f : { ...f, resolved: true, resolved_at: nowIso }))
-              : state.drift_flags,
+          drift_flags: canResolveDriftFlags
+            ? state.drift_flags.map((f) => (f.resolved ? f : { ...f, resolved: true, resolved_at: nowIso }))
+            : state.drift_flags,
           last_receipt: nextReceipt,
           shadow_verdicts: [...state.shadow_verdicts, nextReceipt],
           updated_at: nowIso
@@ -1356,7 +1375,7 @@ export class SyncMindService {
         };
 
         const receipt = evaluateConfidenceReceipt(draftState, {
-          observedClock: state.clock,
+          observedClock: nextClock,
           auditor: passport,
           nowIso
         });

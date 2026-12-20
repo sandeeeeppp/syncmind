@@ -3,6 +3,7 @@ import { token } from '@atlaskit/tokens';
 import { AnimatePresence, motion } from 'motion/react';
 import { AlertTriangle, ExternalLink, FileText, GitBranch, Ticket, User } from 'lucide-react';
 import type { GraphNeighbor, IssueIndexSummary, NeighborCollision } from '../types';
+import { formatNeighborNodeLabel, formatNeighborNodeTooltip } from '../utils/clarity';
 import { SPRING_SOFT } from './UiPrimitives';
 
 interface BlastRadiusSvgProps {
@@ -81,11 +82,6 @@ const ZOOM_STEP = 0.15;
 function clampZoom(value: number): number {
   const clamped = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, value));
   return Math.round(clamped * 100) / 100;
-}
-
-function formatConfluenceLabel(key: string): string {
-  const trimmed = key.trim();
-  return /^adr/i.test(trimmed) ? trimmed : `ADR #${trimmed}`;
 }
 
 function normalizeLabelText(raw: string): string {
@@ -273,17 +269,21 @@ export const BlastRadiusSvg: React.FC<BlastRadiusSvgProps> = ({
             : hasDrift
               ? 'drift'
               : 'hop1';
+      const nodeLabel = formatNeighborNodeLabel(n);
+      const isPersonOrTeam = n.type === 'user' || n.type === 'team';
       hop1Drafts.push({
         id: n.key,
-        label: n.type === 'confluence_page' ? formatConfluenceLabel(n.key) : n.key,
+        label: nodeLabel,
         sub: cols.length > 0 ? 'Conflict' : n.verdict && n.verdict !== 'UNAUDITED' ? n.verdict : n.relation,
-        tooltip: `${n.key} (${n.type}, 1-hop, ${n.source}): ${n.title}${cols.length ? ` — ${cols[0].summary}` : ''}`,
+        tooltip: formatNeighborNodeTooltip(n, 1, cols[0]?.summary),
         kind,
         entityType: n.type,
         hasCollision,
         isAlert,
         details: [
-          `Title: ${n.title}`,
+          isPersonOrTeam
+            ? `${n.type === 'user' ? 'Contributor' : 'Team'}: ${nodeLabel}`
+            : `Title: ${n.title}`,
           `Relation: ${normalizeLabelText(n.relation)} · Source: ${n.source === 'twg' ? 'Teamwork Graph' : n.source}`,
           ...(n.verdict ? [`Verdict: ${n.verdict}`] : []),
           ...cols.map((c) => `Conflict (${c.kind}): ${c.summary}`)
@@ -309,17 +309,21 @@ export const BlastRadiusSvg: React.FC<BlastRadiusSvgProps> = ({
             : hasDrift
               ? 'drift'
               : 'hop2';
+      const nodeLabel = formatNeighborNodeLabel(n);
+      const isPersonOrTeam = n.type === 'user' || n.type === 'team';
       hop2Drafts.push({
         id: n.key,
-        label: n.type === 'confluence_page' ? formatConfluenceLabel(n.key) : n.key,
+        label: nodeLabel,
         sub: cols.length > 0 ? 'Conflict' : n.verdict && n.verdict !== 'UNAUDITED' ? n.verdict : '2-hop link',
-        tooltip: `${n.key} (2-hop, ${n.source}): ${n.title}${cols.length ? ` — ${cols[0].summary}` : ''}`,
+        tooltip: formatNeighborNodeTooltip(n, 2, cols[0]?.summary),
         kind,
         entityType: n.type,
         hasCollision,
         isAlert,
         details: [
-          `Title: ${n.title}`,
+          isPersonOrTeam
+            ? `${n.type === 'user' ? 'Contributor' : 'Team'}: ${nodeLabel}`
+            : `Title: ${n.title}`,
           `Relation: ${normalizeLabelText(n.relation)} · Source: ${n.source === 'twg' ? 'Teamwork Graph' : n.source}`,
           ...(n.verdict ? [`Verdict: ${n.verdict}`] : []),
           ...cols.map((c) => `Conflict (${c.kind}): ${c.summary}`)

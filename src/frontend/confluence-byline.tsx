@@ -134,11 +134,16 @@ const ConfluenceBylineApp = () => {
 
   return (
     <Stack space="space.100">
-      <Inline space="space.100" alignBlock="center">
+      <Inline space="space.100" alignBlock="center" shouldWrap>
         <Lozenge appearance={data.content_hash !== 'untracked' ? 'inprogress' : 'default'}>
           {data.status_label}
         </Lozenge>
-        <Badge appearance="primary">{statuses.length} Linked Issues</Badge>
+        <Inline space="space.050" alignBlock="center">
+          <Text>
+            <Strong>Linked Issues:</Strong>
+          </Text>
+          <Badge appearance="primary">{statuses.length}</Badge>
+        </Inline>
       </Inline>
 
       <Text>

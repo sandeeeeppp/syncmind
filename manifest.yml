@@ -364,7 +364,6 @@ permissions:
     - read:graph:project:jira
     - read:graph:page:confluence
     - read:graph:user:atlassian
-    - read:graph:team:atlassian
 app:
   id: ari:cloud:ecosystem::app/e92f7179-53ac-43b6-b9e4-09f1a379474c
   runtime:

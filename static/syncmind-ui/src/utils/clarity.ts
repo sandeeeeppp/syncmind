@@ -1,5 +1,6 @@
 import { redactString } from '../../../../src/kernel/redactor';
 import type {
+  GraphNeighbor,
   IssueMemoryState,
   MemoryAtom,
   NeighborCollision,
@@ -59,7 +60,7 @@ export function getControlPlaneClarityBanner(
   if (alerts > 0) {
     return {
       tone: 'drift',
-      headline: `${alerts} ticket${alerts === 1 ? '' : 's'} in ${activeProjectKey} need attention due to spec updates, blockers, or reopens.`,
+      headline: `${alerts} ticket${alerts === 1 ? '' : 's'} in ${activeProjectKey} ${alerts === 1 ? 'needs' : 'need'} attention due to spec updates, blockers, or reopens.`,
       detail: `${stats?.active_leases ?? 0} active work lock(s) · ${stats?.total_dead_ends ?? 0} known dead-end(s) saved so agents never repeat failed paths.`
     };
   }
@@ -234,4 +235,37 @@ export function extractActiveConflicts(state: IssueMemoryState | undefined): Act
   }
 
   return conflicts;
+}
+
+export function formatConfluenceNodeLabel(key: string): string {
+  const trimmed = key.trim();
+  return /^adr/i.test(trimmed) ? trimmed : `ADR #${trimmed}`;
+}
+
+export function formatNeighborNodeLabel(
+  neighbor: Pick<GraphNeighbor, 'key' | 'type' | 'title'>
+): string {
+  if (neighbor.type === 'confluence_page') return formatConfluenceNodeLabel(neighbor.key);
+  if (neighbor.type === 'user' || neighbor.type === 'team') {
+    const displayName = neighbor.title?.trim();
+    return displayName || neighbor.key;
+  }
+  return neighbor.key;
+}
+
+export function formatNeighborNodeTooltip(
+  neighbor: Pick<GraphNeighbor, 'key' | 'type' | 'title' | 'source'>,
+  hop: 1 | 2,
+  collisionSummary?: string
+): string {
+  const suffix = collisionSummary ? ` — ${collisionSummary}` : '';
+  const label = formatNeighborNodeLabel(neighbor);
+  if (neighbor.type === 'user' || neighbor.type === 'team') {
+    return hop === 1
+      ? `${label} (${neighbor.type}, 1-hop, ${neighbor.source})${suffix}`
+      : `${label} (2-hop, ${neighbor.source})${suffix}`;
+  }
+  return hop === 1
+    ? `${neighbor.key} (${neighbor.type}, 1-hop, ${neighbor.source}): ${neighbor.title}${suffix}`
+    : `${neighbor.key} (2-hop, ${neighbor.source}): ${neighbor.title}${suffix}`;
 }

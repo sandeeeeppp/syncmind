@@ -686,15 +686,8 @@ export const IssuePanelView: React.FC<IssuePanelViewProps> = ({ issueKey }) => {
     setBusyAction('post-comment');
     setError(null);
     try {
-      const currentState = data?.state;
-      const currentReceipt = currentState?.last_receipt;
-      const markdown =
-        currentReceipt && currentState
-          ? buildPrReceiptMarkdown(issueKey, currentState, currentReceipt)
-          : undefined;
       const res = await invoke<PostCommentResponse>('postReceiptCommentToJira', {
-        issueKey,
-        ...(markdown ? { markdown } : {})
+        issueKey
       });
       if (res.posted) {
         retryActionRef.current = null;
